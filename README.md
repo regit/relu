@@ -114,6 +114,8 @@ On NixOS, add the flake as an input and either use its overlay
 
 ## License
 
+Copyright (C) 2026 Eric Leblond
+
 relu is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later

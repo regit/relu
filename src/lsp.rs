@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Eric Leblond
 
 //! A minimal language server client: documentation and definition of a
 //! symbol, from clangd or rust-analyzer.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Eric Leblond
 
 //! Read-only access to the repository under review: commit list, commit
 //! details and a flat, line-addressable diff model.

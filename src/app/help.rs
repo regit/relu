@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Eric Leblond
 
 //! The keys that do something right now, for the `?` help window.
 

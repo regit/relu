@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Eric Leblond
 
 //! Looking up a symbol seen in the diff, in a file or in an answer: pick an
 //! identifier, peek at its documentation and definition, open the file.

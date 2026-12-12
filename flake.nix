@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Eric Leblond
 {
   description = "tig-like terminal git history reviewer with Claude built in";
 
