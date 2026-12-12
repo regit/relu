@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- The repository is watched (every 2 seconds): commits made while relu runs,
+  for instance by a Claude Code session, appear in the list without moving
+  the commit on screen.
+- New commits are announced by a flashing status line, a green `N new` badge
+  on the commit list, a `*` marker on each unvisited new commit, and a
+  terminal bell. `--no-bell` and `--no-refresh` turn these off.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

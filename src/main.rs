@@ -6,10 +6,11 @@ mod session;
 mod text;
 mod ui;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Parser;
 use crossterm::event::{self, Event, KeyEventKind};
 use ratatui::DefaultTerminal;
@@ -34,6 +35,14 @@ struct Cli {
     #[arg(long, value_name = "PROGRAM", default_value = "claude")]
     claude: String,
 
+    /// Do not watch the repository for new commits
+    #[arg(long)]
+    no_refresh: bool,
+
+    /// Do not ring the terminal bell when new commits arrive
+    #[arg(long)]
+    no_bell: bool,
+
     /// Revisions and options, passed to `git rev-list`
     /// (e.g. `origin/master..my-branch`, `HEAD -- src/`). Default: HEAD
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "REVISIONS")]
@@ -43,24 +52,20 @@ struct Cli {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let repo = git::Repo::open(cli.repo.as_deref().unwrap_or(".".as_ref()))?;
-    let commits = repo.list_commits(&cli.revs)?;
-    if commits.is_empty() {
-        bail!("no commits to show");
-    }
     let assistant = ClaudeCli { program: cli.claude, model: cli.model };
-    let mut app = App::new(repo, commits, Box::new(assistant))?;
+    let mut app = App::new(repo, cli.revs, Box::new(assistant))?;
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, &mut app);
+    let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);
     ratatui::restore();
     result
 }
 
-fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
+fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell: bool) -> Result<()> {
     while !app.quit {
         terminal.draw(|f| ui::draw(f, app))?;
         // Wake up often while an answer is streaming in.
-        let mut wait = Duration::from_millis(if app.busy() { 40 } else { 250 });
+        let mut wait = Duration::from_millis(if app.busy() || app.flashing() { 40 } else { 250 });
         // Handle every queued key before redrawing, so held keys stay responsive.
         while event::poll(wait)? {
             if let Event::Key(key) = event::read()?
@@ -71,6 +76,14 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             wait = Duration::ZERO;
         }
         app.poll_assistant();
+        if !no_refresh {
+            app.refresh();
+        }
+        if app.take_bell() && !no_bell {
+            // Lets the terminal or window manager flag the window.
+            print!("\x07");
+            std::io::stdout().flush()?;
+        }
     }
     Ok(())
 }

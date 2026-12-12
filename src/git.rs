@@ -1,6 +1,7 @@
 //! Read-only access to the repository under review: commit list, commit
 //! details and a flat, line-addressable diff model.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -118,6 +119,22 @@ impl Repo {
 
     pub fn workdir(&self) -> &Path {
         &self.workdir
+    }
+
+    /// Cheap digest of HEAD and every ref: it changes when commits arrive or
+    /// branches move, which tells when the commit list must be rebuilt.
+    pub fn refs_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        if let Ok(head) = self.repo.head() {
+            head.target().map(|o| o.as_bytes().to_vec()).hash(&mut h);
+        }
+        if let Ok(refs) = self.repo.references() {
+            for r in refs.flatten() {
+                r.name_bytes().hash(&mut h);
+                r.target().map(|o| o.as_bytes().to_vec()).hash(&mut h);
+            }
+        }
+        h.finish()
     }
 
     /// List commits by delegating to `git rev-list`, so every revision syntax
@@ -292,7 +309,7 @@ pub(crate) mod tests {
     use git2::{Signature, Time};
     use std::fs;
 
-    fn commit(repo: &Repository, msg: &str) -> Oid {
+    pub(crate) fn commit(repo: &Repository, msg: &str) -> Oid {
         let mut index = repo.index().unwrap();
         index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
         index.write().unwrap();

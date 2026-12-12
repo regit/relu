@@ -1,7 +1,68 @@
 # relu
 
-*Relu* is French for "proofread".
 A tig-like terminal tool to review git history commit by commit, with Claude
-available to explain a commit, a hunk, or any lines you select in the diff.
+at hand to explain a commit, a hunk, or any lines you select in the diff.
+*Relu* is French for "proofread".
 
-Work in progress. See `CHANGELOG.md`.
+```
+┌ Commits 3/30  2 new ──┬ Diff: src/log-tlsstore.c (1/1) ───────┐
+│*49b59295ba log-pcap:… │ @@ -493,6 +494,35 @@ static …          │
+│ 54559a2060 tls-store… │ +static void LogTlsStoreLandlock…     │
+├ Message ──────────────┤ +{                                    │
+│ tls-store: implement  ├ Claude ───────────────────────────────┤
+│ landlock enabler      │ > [src/log-tlsstore.c:500-503] Why …  │
+│ …                     │ Because LogTlsStoreLogInitCtx treats… │
+└───────────────────────┴───────────────────────────────────────┘
+```
+
+## Usage
+
+```
+relu [-C <repo>] [--model <model>] [<revisions and git rev-list options>]
+
+relu                              # history of HEAD
+relu origin/master..my-branch     # a patch series
+relu HEAD -- src/detect-engine.c  # commits touching a path
+```
+
+Claude is reached through the [Claude Code](https://claude.com/claude-code)
+`claude` command, which must be installed and logged in. It runs inside the
+reviewed repository with read-only tools (file reading, search, `git show`,
+`git log`, `git blame`…), so it can look at the code around a change but cannot
+modify anything. Each commit has its own conversation: follow-up questions
+keep their context for as long as relu runs.
+
+relu watches the repository: when commits arrive (for example from a Claude
+Code session working in the same tree) the list updates in place and the new
+commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, arrows, `PgUp`/`PgDn`, `g`/`G` | move or scroll in the focused pane |
+| `Tab` / `Shift-Tab` | focus next / previous pane |
+| `Enter` | from the commit list, go to the diff |
+| `J`/`K` (or `n`/`p`) | next / previous commit, from any pane |
+| `[` / `]` | previous / next hunk |
+| `{` / `}` | previous / next file |
+| `h`/`l` | scroll the diff sideways |
+| `e` | ask Claude to explain the commit |
+| `E` | ask Claude to explain the hunk under the cursor |
+| `v` | start / stop selecting lines in the diff |
+| `a` | ask a question: about the selected lines, or else about the commit |
+| `c` | show / hide the Claude pane |
+| `z` | zoom the focused pane |
+| `Esc` | drop the selection, or cancel the running request |
+| `q` | back to the commit list, then quit (`Q` quits at once) |
+
+## Build
+
+```
+cargo build --release          # needs git at run time
+nix build                      # or: nix run . -- <args>
+```
+
+On NixOS, add the flake as an input and either use its overlay
+(`relu.overlays.default`, then `pkgs.relu`) or install
+`relu.packages.${system}.default` directly.

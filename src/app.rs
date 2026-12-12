@@ -1,8 +1,9 @@
 //! Application state and key handling. No drawing code lives here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use git2::Oid;
 
@@ -44,13 +45,25 @@ pub struct Input {
     pub text: String,
 }
 
+const REFRESH_EVERY: Duration = Duration::from_secs(2);
+const FLASH_FOR: Duration = Duration::from_millis(1500);
 const EXPLAIN_COMMIT: &str = "Explain this commit: what it changes, why, and what a reviewer should check.";
 const EXPLAIN_HUNK: &str = "Explain this hunk: what it does and why the commit needs it.";
 
 pub struct App {
     pub repo: Repo,
     pub commits: Vec<Oid>,
-    infos: HashMap<usize, CommitInfo>,
+    /// Arguments the commit list was built from, to build it again.
+    rev_args: Vec<String>,
+    infos: HashMap<Oid, CommitInfo>,
+    /// Commits that appeared while running and were not looked at yet.
+    pub fresh: HashSet<Oid>,
+    refs_fingerprint: u64,
+    last_refresh: Instant,
+    /// Until when the arrival of new commits is flashed on screen.
+    flash_until: Option<Instant>,
+    /// A terminal bell is due.
+    bell: bool,
     pub selected: usize,
     pub commits_view: Scroll,
 
@@ -82,11 +95,22 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(repo: Repo, commits: Vec<Oid>, assistant: Box<dyn Assistant>) -> Result<Self> {
+    pub fn new(repo: Repo, rev_args: Vec<String>, assistant: Box<dyn Assistant>) -> Result<Self> {
+        let refs_fingerprint = repo.refs_fingerprint();
+        let commits = repo.list_commits(&rev_args)?;
+        if commits.is_empty() {
+            bail!("no commits to show");
+        }
         let mut app = Self {
             repo,
             commits,
+            rev_args,
             infos: HashMap::new(),
+            fresh: HashSet::new(),
+            refs_fingerprint,
+            last_refresh: Instant::now(),
+            flash_until: None,
+            bell: false,
             selected: 0,
             commits_view: Scroll::default(),
             detail: None,
@@ -114,11 +138,12 @@ impl App {
 
     /// Summary information for the commit at `idx`, loaded on first use.
     pub fn info(&mut self, idx: usize) -> Option<&CommitInfo> {
-        if !self.infos.contains_key(&idx) {
-            let info = self.repo.info(*self.commits.get(idx)?).ok()?;
-            self.infos.insert(idx, info);
+        let oid = *self.commits.get(idx)?;
+        if !self.infos.contains_key(&oid) {
+            let info = self.repo.info(oid).ok()?;
+            self.infos.insert(oid, info);
         }
-        self.infos.get(&idx)
+        self.infos.get(&oid)
     }
 
     pub fn current_oid(&self) -> Oid {
@@ -137,6 +162,7 @@ impl App {
 
     fn load_selected(&mut self) {
         let oid = self.current_oid();
+        self.fresh.remove(&oid);
         match (self.repo.detail(oid), self.repo.diff(oid)) {
             (Ok(detail), Ok(diff)) => {
                 self.detail = Some(detail);
@@ -155,6 +181,73 @@ impl App {
         self.message_view.top = 0;
         self.chat_view.top = 0;
         self.chat_follow = true;
+    }
+
+    // ----- following a repository that is being committed to -----
+
+    /// Look for new commits, at most every `REFRESH_EVERY`. Returns true if
+    /// the list changed.
+    pub fn refresh(&mut self) -> bool {
+        if self.last_refresh.elapsed() < REFRESH_EVERY {
+            return false;
+        }
+        self.reload()
+    }
+
+    /// Rebuild the commit list if any ref moved, keeping the commit on screen
+    /// selected and marking the newcomers.
+    pub fn reload(&mut self) -> bool {
+        self.last_refresh = Instant::now();
+        let fingerprint = self.repo.refs_fingerprint();
+        if fingerprint == self.refs_fingerprint {
+            return false;
+        }
+        self.refs_fingerprint = fingerprint;
+        let list = match self.repo.list_commits(&self.rev_args) {
+            Ok(list) if !list.is_empty() => list,
+            Ok(_) => return false,
+            Err(e) => {
+                self.status = format!("refresh failed: {e:#}");
+                return true;
+            }
+        };
+        if list == self.commits {
+            return false;
+        }
+        let known: HashSet<Oid> = self.commits.iter().copied().collect();
+        let arrived: Vec<Oid> = list.iter().copied().filter(|o| !known.contains(o)).collect();
+        let current = self.current_oid();
+        self.commits = list;
+        let present: HashSet<Oid> = self.commits.iter().copied().collect();
+        self.fresh.retain(|o| present.contains(o));
+        self.fresh.extend(&arrived);
+        match self.commits.iter().position(|o| *o == current) {
+            // Same commit stays on screen, cursor and scroll untouched.
+            Some(idx) => self.selected = idx,
+            // The commit on screen left the list (rebase, amend).
+            None => {
+                self.selected = self.selected.min(self.commits.len() - 1);
+                self.load_selected();
+            }
+        }
+        self.status = match arrived.len() {
+            0 => "history was rewritten: commit list reloaded".into(),
+            1 => "1 new commit (g in the commit list goes to it)".into(),
+            n => format!("{n} new commits (g in the commit list goes to the newest)"),
+        };
+        self.flash_until = Some(Instant::now() + FLASH_FOR);
+        self.bell = true;
+        true
+    }
+
+    /// True for a short while after new commits arrived.
+    pub fn flashing(&self) -> bool {
+        self.flash_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// True once per arrival of commits: time to ring the terminal bell.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
     }
 
     pub fn select(&mut self, idx: usize) {
@@ -477,5 +570,46 @@ impl App {
             Focus::Commits => format!("j/k move  Enter diff  {common}"),
             _ => format!("j/k scroll  {common}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::tests::{commit, sample};
+
+    struct NoAssistant;
+
+    impl Assistant for NoAssistant {
+        fn ask(&self, _: Request) -> Result<Running> {
+            bail!("no assistant in tests")
+        }
+    }
+
+    #[test]
+    fn reload_picks_up_new_commits_and_keeps_the_selection() {
+        let (dir, repo, second) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        assert_eq!((app.commits.len(), app.current_oid()), (2, second));
+        app.cursor = 3;
+        assert!(!app.reload(), "nothing moved yet");
+
+        let git = git2::Repository::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("b.txt"), "hello again\n").unwrap();
+        let third = commit(&git, "third\n");
+
+        assert!(app.reload());
+        assert_eq!(app.commits.len(), 3);
+        assert_eq!(app.commits[0], third);
+        // Still on the same commit, at the same place in its diff.
+        assert_eq!((app.selected, app.current_oid(), app.cursor), (1, second, 3));
+        assert!(app.fresh.contains(&third) && app.flashing() && app.take_bell());
+        assert!(!app.take_bell(), "the bell rings once");
+        assert!(app.status.starts_with("1 new commit"));
+
+        // Looking at the new commit clears its marker.
+        app.select(0);
+        assert!(app.fresh.is_empty());
+        assert!(!app.reload());
     }
 }

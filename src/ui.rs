@@ -49,7 +49,7 @@ fn draw_pane(f: &mut Frame, app: &mut App, pane: Focus, area: Rect) {
     }
 }
 
-fn block(title: String, focused: bool) -> Block<'static> {
+fn block(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
     let style = if focused {
         Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
     } else {
@@ -71,7 +71,19 @@ fn follow(top: usize, cursor: usize, height: usize) -> usize {
 
 fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Commits;
-    let block = block(format!(" Commits {}/{} ", app.selected + 1, app.commits.len()), focused);
+    let mut title = vec![Span::raw(format!(" Commits {}/{} ", app.selected + 1, app.commits.len()))];
+    if !app.fresh.is_empty() {
+        let mut style = Style::new().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD);
+        if app.flashing() {
+            style = style.add_modifier(Modifier::RAPID_BLINK);
+        }
+        title.push(Span::styled(format!(" {} new ", app.fresh.len()), style));
+        title.push(Span::raw(" "));
+    }
+    let mut block = block(Line::from(title), focused);
+    if app.flashing() {
+        block = block.border_style(Style::new().fg(Color::Green).add_modifier(Modifier::BOLD));
+    }
     let inner = block.inner(area);
     let height = inner.height as usize;
     app.commits_view.height = height;
@@ -82,12 +94,15 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
     let mut lines = Vec::with_capacity(height);
     for idx in top..(top + height).min(app.commits.len()) {
         let selected = idx == app.selected;
+        let fresh = app.fresh.contains(&app.commits[idx]);
         let Some(info) = app.info(idx) else {
             lines.push(Line::raw("?"));
             continue;
         };
+        let marker = if fresh { "*" } else { " " };
         let mut line = Line::from(vec![
-            Span::styled(info.short.clone(), Style::new().fg(Color::Cyan)),
+            Span::styled(marker, Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)),
+            Span::styled(info.short.clone(), Style::new().fg(if fresh { Color::Green } else { Color::Cyan })),
             Span::raw(" "),
             Span::styled(info.date.clone(), Style::new().fg(Color::Blue)),
             Span::raw(" "),
@@ -106,7 +121,7 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_message(f: &mut Frame, app: &mut App, area: Rect) {
-    let block = block(" Message ".into(), app.focus == Focus::Message);
+    let block = block(" Message ", app.focus == Focus::Message);
     let inner = block.inner(area);
     let width = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
@@ -220,7 +235,7 @@ fn chat_lines(session: Option<&Session>, width: usize) -> Vec<Line<'static>> {
 fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     let answering = app.session().is_some_and(|s| s.turns.last().is_some_and(|t| !t.done));
     let title = if answering { " Claude (answering, Esc to cancel) " } else { " Claude " };
-    let block = block(title.into(), app.focus == Focus::Chat);
+    let block = block(title, app.focus == Focus::Chat);
     let inner = block.inner(area);
     let lines = chat_lines(app.session(), inner.width as usize);
     app.chat_view.height = inner.height as usize;
@@ -248,6 +263,9 @@ fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
     }
     let line = if app.status.is_empty() {
         Line::styled(app.hints(), Style::new().fg(Color::DarkGray))
+    } else if app.flashing() {
+        let style = Style::new().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD);
+        Line::styled(format!("{:<w$}", app.status, w = area.width as usize), style)
     } else {
         Line::styled(app.status.clone(), Style::new().fg(Color::Yellow))
     };
