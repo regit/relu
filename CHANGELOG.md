@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-12
+
+### Added
+
+- `r` in the symbol peek lists where the symbol is used. Every line of the
+  commit's tree containing the word is shown at once; when a language
+  server answers, the uses it knows are marked `✓` and the rest stay listed
+  as matches by name. `Enter` opens the file at the chosen use, `r` goes
+  back to the definition.
+
 ## [0.11.1] - 2026-12-12
 
 ### Changed

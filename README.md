@@ -92,12 +92,16 @@ Where the definition comes from:
 - clangd works best with a `compile_commands.json` in the repository;
   without one it often knows only the declaration in a header, and the text
   search then supplies the definition.
+- Uses (`r`) are every line of the commit's tree containing the word. Those
+  the language server recognises as the same symbol are marked `✓`; without
+  a project index it only knows the uses in the file being looked at.
 
 | Key | In the peek window |
 | --- | --- |
 | `j`/`k` | scroll |
 | `Tab` | choose the next definition when several were found |
 | `Enter` | open the file at the chosen definition (`d` works there too) |
+| `r` | list where the symbol is used; `j`/`k` choose a use, `Enter` opens it, `r` goes back |
 | `e` | ask Claude to explain the symbol |
 | `q` / `Esc` | back one step |
 

@@ -53,8 +53,20 @@ impl App {
             return vec![section("Choosing a symbol", &keys), quit];
         }
         match self.lookup.stack.last() {
+            Some(Screen::Peek(peek)) if peek.show_refs => {
+                let keys = [
+                    ("j/k  ↓/↑", "choose the next / previous use"),
+                    PAGE,
+                    ("g/G", "first / last use"),
+                    ("Enter", "open the file at the chosen use"),
+                    ("r", "back to the definition"),
+                    ("q  Esc", "back one step"),
+                ];
+                return vec![section("Uses of a symbol", &keys), quit];
+            }
             Some(Screen::Peek(peek)) => {
                 let mut keys = vec![MOVE, PAGE, HALF, ("g/G", "top / bottom")];
+                keys.push(("r", "show where the symbol is used"));
                 if peek.defs.len() > 1 {
                     keys.push(("Tab", "choose the next definition"));
                 }

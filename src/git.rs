@@ -245,8 +245,18 @@ impl Repo {
     /// Search the tree of commit `oid` for lines matching any of the extended
     /// regular expressions. Returns (path, 0-based line, text).
     pub fn grep(&self, oid: Oid, patterns: &[String]) -> Vec<(String, usize, String)> {
+        self.run_grep(oid, &["-E"], patterns)
+    }
+
+    /// Search the tree of commit `oid` for the lines where `word` appears
+    /// as a whole word.
+    pub fn grep_word(&self, oid: Oid, word: &str) -> Vec<(String, usize, String)> {
+        self.run_grep(oid, &["-w", "-F"], &[word.to_string()])
+    }
+
+    fn run_grep(&self, oid: Oid, flags: &[&str], patterns: &[String]) -> Vec<(String, usize, String)> {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(&self.workdir).args(["grep", "-n", "-I", "-E"]);
+        cmd.arg("-C").arg(&self.workdir).args(["grep", "-n", "-I"]).args(flags);
         for p in patterns {
             cmd.arg("-e").arg(p);
         }

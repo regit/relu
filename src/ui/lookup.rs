@@ -80,7 +80,57 @@ fn code(styles: Option<&Styled>, text: &str) -> Vec<(Style, String)> {
     }
 }
 
+/// Lines of the references view. The row of reference `i` is line
+/// `REFS_HEADER + i` when nothing is pending.
+fn reference_lines(peek: &Peek, width: usize) -> Vec<Line<'static>> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let refs = peek.refs.as_deref().unwrap_or(&[]);
+    let confirmed = refs.iter().filter(|r| r.confirmed).count();
+    let mut summary = match refs.len() {
+        0 => format!("No use of {} found", peek.symbol),
+        1 => "1 use".to_string(),
+        n => format!("{n} uses"),
+    };
+    if confirmed > 0 && confirmed < refs.len() {
+        summary.push_str(&format!(", {confirmed} confirmed by the language server (✓), the others match by name"));
+    }
+    if let Some(what) = &peek.refs_pending {
+        summary.push_str(&format!("  ... {what}"));
+    }
+    let mut lines = vec![Line::styled(summary, dim), Line::raw("")];
+    let place_width = refs.iter().map(|r| r.path.width() + r.line.to_string().len() + 1).max().unwrap_or(0).min(width / 2);
+    for (i, r) in refs.iter().enumerate() {
+        let chosen = i == peek.ref_chosen;
+        let place = format!("{}:{}", r.path, r.line + 1);
+        let mut spans = vec![
+            Span::styled(if chosen { "▶" } else { " " }, Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(if r.confirmed { "✓ " } else { "  " }, Style::new().fg(Color::Green)),
+            Span::styled(format!("{place:<place_width$}  "), Style::new().fg(Color::Cyan)),
+        ];
+        // The line of code, with the symbol standing out.
+        let code = expand_tabs(r.text.trim());
+        let mut rest = code.as_str();
+        while let Some(at) = rest.find(&peek.symbol) {
+            spans.push(Span::raw(rest[..at].to_string()));
+            spans.push(Span::styled(peek.symbol.clone(), Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+            rest = &rest[at + peek.symbol.len()..];
+        }
+        spans.push(Span::raw(rest.to_string()));
+        let mut line = Line::from(spans);
+        if chosen {
+            line = line.style(Style::new().add_modifier(Modifier::REVERSED));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+const REFS_HEADER: usize = 2;
+
 fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> Vec<Line<'static>> {
+    if peek.show_refs {
+        return reference_lines(peek, width);
+    }
     let dim = Style::new().fg(Color::DarkGray);
     let mut lines = Vec::new();
     if let Some(hover) = &peek.hover {
@@ -128,7 +178,11 @@ fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> V
 }
 
 fn draw_peek(f: &mut Frame, peek: &mut Peek, area: Rect, highlighter: Option<&Highlighter>) {
-    let block = block(format!(" {} ({}) ", peek.symbol, peek.source), true);
+    let title = match peek.show_refs {
+        true => format!(" Uses of {} ({}) ", peek.symbol, peek.refs_source),
+        false => format!(" {} ({}) ", peek.symbol, peek.source),
+    };
+    let block = block(title, true);
     let inner = block.inner(area);
     let (width, height) = (inner.width as usize, inner.height as usize);
     if peek.rendered.as_ref().is_none_or(|(w, _)| *w != width) {
@@ -138,6 +192,11 @@ fn draw_peek(f: &mut Frame, peek: &mut Peek, area: Rect, highlighter: Option<&Hi
     peek.view.height = height;
     peek.view.total = lines.len();
     peek.view.by(0);
+    if peek.show_refs {
+        // Keep the chosen reference in view, and the summary with the first ones.
+        let row = REFS_HEADER + peek.ref_chosen;
+        peek.view.top = if row < height { 0 } else { follow(peek.view.top, row, height) };
+    }
     let visible: Vec<Line> = lines.iter().skip(peek.view.top).take(height).cloned().collect();
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(visible).block(block), area);

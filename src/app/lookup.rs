@@ -58,6 +58,31 @@ pub struct Peek {
     at: Option<Place>,
     /// The language server query whose answer belongs here.
     job: Option<u64>,
+
+    /// Where the symbol is used, once asked for with `r`.
+    pub refs: Option<Vec<Reference>>,
+    /// The references are shown instead of the definition.
+    pub show_refs: bool,
+    /// The reference `Enter` opens.
+    pub ref_chosen: usize,
+    pub refs_source: String,
+    pub refs_pending: Option<String>,
+    refs_job: Option<u64>,
+    /// The position references were asked from.
+    refs_at: Option<Place>,
+}
+
+/// A place where a symbol is used.
+#[derive(Clone, Debug)]
+pub struct Reference {
+    pub path: String,
+    /// 0-based line.
+    pub line: usize,
+    /// Commit the line was read from; None for the file on disk.
+    pub rev: Option<Oid>,
+    pub text: String,
+    /// A language server says this is the symbol, not just the same word.
+    pub confirmed: bool,
 }
 
 /// A file opened at a definition.
@@ -74,7 +99,7 @@ pub struct FileView {
 }
 
 pub enum Screen {
-    Peek(Peek),
+    Peek(Box<Peek>),
     File(FileView),
 }
 
@@ -123,6 +148,14 @@ impl App {
                 self.lookup.stack.pop();
             }
             Some(Screen::Peek(peek)) => {
+                if key.code == KeyCode::Char('r') {
+                    self.toggle_references();
+                    return true;
+                }
+                if peek.show_refs {
+                    self.on_references_key(key, ctrl);
+                    return true;
+                }
                 if let Some(delta) = motion(key, ctrl, peek.view.height) {
                     peek.view.by(delta);
                     return true;
@@ -232,7 +265,7 @@ impl App {
 
     /// True while a language server owes an answer to a peek on screen.
     pub fn lookup_pending(&self) -> bool {
-        self.lookup.stack.iter().any(|s| matches!(s, Screen::Peek(p) if p.pending.is_some()))
+        self.lookup.stack.iter().any(|s| matches!(s, Screen::Peek(p) if p.pending.is_some() || p.refs_pending.is_some()))
     }
 
     /// The file whose language tells which server to ask about a symbol
@@ -260,6 +293,13 @@ impl App {
             rendered: None,
             at: candidate.at.clone(),
             job: None,
+            refs: None,
+            show_refs: false,
+            ref_chosen: 0,
+            refs_source: "text search".into(),
+            refs_pending: None,
+            refs_job: None,
+            refs_at: None,
         };
         let path = candidate.at.as_ref().map(|p| p.path.clone()).or_else(|| self.context_path());
         if let Some(server) = path.as_deref().and_then(Server::for_path)
@@ -274,12 +314,12 @@ impl App {
             self.lookup.jobs += 1;
             let id = self.lookup.jobs;
             if let Some(lsp) = &mut self.lookup.lsp {
-                lsp.ask(server, Query { id, name: candidate.name, at });
+                lsp.ask(server, Query { id, name: candidate.name, at, references: false });
             }
             peek.job = Some(id);
             peek.pending = Some(format!("asking {}", server.name()));
         }
-        self.lookup.stack.push(Screen::Peek(peek));
+        self.lookup.stack.push(Screen::Peek(Box::new(peek)));
     }
 
     /// Take in what language servers answered. Returns true if a peek changed.
@@ -296,6 +336,9 @@ impl App {
     }
 
     fn apply_answer(&mut self, answer: Answer) -> bool {
+        if answer.references {
+            return self.apply_references(answer);
+        }
         let position = self.lookup.stack.iter().position(|s| matches!(s, Screen::Peek(p) if p.job == Some(answer.id)));
         let Some(position) = position else {
             return false;
@@ -370,21 +413,26 @@ impl App {
 
     /// Show the whole file of a definition, at the definition.
     fn open_definition(&mut self, def: &Definition) {
-        let Some(content) = self.read_file(&def.path, def.rev) else {
-            self.status = format!("cannot read {}", def.path);
+        self.open_file(&def.path, def.rev, def.line);
+    }
+
+    /// Show a whole file, at a line.
+    fn open_file(&mut self, path: &str, rev: Option<Oid>, line: usize) {
+        let Some(content) = self.read_file(path, rev) else {
+            self.status = format!("cannot read {path}");
             return;
         };
         let lines: Vec<String> = content.lines().map(str::to_string).collect();
         let styles = self.highlighter.as_ref().filter(|_| lines.len() <= MAX_HIGHLIGHTED_FILE).and_then(|h| {
             let expanded: Vec<String> = lines.iter().map(|l| expand_tabs(l)).collect();
-            h.file(&def.path, &expanded)
+            h.file(path, &expanded)
         });
         self.lookup.stack.push(Screen::File(FileView {
-            path: def.path.clone(),
-            rev: def.rev,
-            cursor: def.line.min(lines.len().saturating_sub(1)),
-            // Leave some context above the definition.
-            view: Scroll { top: def.line.saturating_sub(5), ..Scroll::default() },
+            path: path.to_string(),
+            rev,
+            cursor: line.min(lines.len().saturating_sub(1)),
+            // Leave some context above the line.
+            view: Scroll { top: line.saturating_sub(5), ..Scroll::default() },
             lines,
             styles,
             x: 0,
@@ -397,9 +445,140 @@ impl App {
             return Some("press the letter of the symbol to look up, any other key to cancel".into());
         }
         Some(match self.lookup.stack.last()? {
-            Screen::Peek(_) => "j/k scroll  Tab next definition  Enter open file  e ask Claude about it  q/Esc back".into(),
+            Screen::Peek(peek) if peek.show_refs => "j/k choose  Enter open file  r back to the definition  q/Esc back".into(),
+            Screen::Peek(_) => "j/k scroll  r references  Tab next definition  Enter open file  e ask Claude  q/Esc back".into(),
             Screen::File(_) => "j/k move  h/l scroll  d look up a symbol of this line  q/Esc back".into(),
         })
+    }
+}
+
+const MAX_REFERENCES: usize = 500;
+
+impl App {
+    /// Switch the peek between the definition and the places where the
+    /// symbol is used, looking those up the first time.
+    fn toggle_references(&mut self) {
+        let oid = self.current_oid();
+        let Some(Screen::Peek(peek)) = self.lookup.stack.last_mut() else {
+            return;
+        };
+        peek.rendered = None;
+        peek.show_refs = !peek.show_refs;
+        peek.view.top = 0;
+        if !peek.show_refs || peek.refs.is_some() {
+            return;
+        }
+        // Every line with the word, at once; definitions are not uses.
+        let symbol = peek.symbol.clone();
+        let is_def = |path: &str, line: usize| peek.defs.iter().any(|d| d.path == path && d.line == line);
+        let mut refs: Vec<Reference> = self
+            .repo
+            .grep_word(oid, &symbol)
+            .into_iter()
+            .filter(|(path, line, _)| !is_def(path, *line))
+            .map(|(path, line, text)| Reference { path, line, rev: Some(oid), text, confirmed: false })
+            .collect();
+        refs.truncate(MAX_REFERENCES);
+        peek.refs = Some(refs);
+
+        // Then the language server, from where the symbol was seen or else
+        // from its definition.
+        let from = peek.at.clone().or_else(|| {
+            let def = peek.defs.get(peek.chosen)?;
+            let text = def.snippet.get(def.line.checked_sub(def.start)?)?;
+            let col = utf16_col(text, text.find(&symbol)?);
+            Some(Place { path: def.path.clone(), line: def.line, col, rev: def.rev })
+        });
+        let Some(place) = from else {
+            return;
+        };
+        let Some(server) = Server::for_path(&place.path).filter(|_| self.lookup.lsp.is_some()) else {
+            return;
+        };
+        let Some(text) = self.read_file(&place.path, place.rev) else {
+            return;
+        };
+        let document = Document { path: self.repo.workdir().join(&place.path), text, line: place.line, col: place.col };
+        self.lookup.jobs += 1;
+        let id = self.lookup.jobs;
+        if let Some(lsp) = &mut self.lookup.lsp {
+            lsp.ask(server, Query { id, name: symbol, at: Some(document), references: true });
+        }
+        if let Some(Screen::Peek(peek)) = self.lookup.stack.last_mut() {
+            peek.refs_job = Some(id);
+            peek.refs_pending = Some(format!("asking {}", server.name()));
+            peek.refs_at = Some(place);
+        }
+    }
+
+    fn on_references_key(&mut self, key: KeyEvent, ctrl: bool) {
+        let Some(Screen::Peek(peek)) = self.lookup.stack.last_mut() else {
+            return;
+        };
+        let count = peek.refs.as_ref().map_or(0, Vec::len);
+        if let Some(delta) = motion(key, ctrl, peek.view.height) {
+            peek.ref_chosen = peek.ref_chosen.saturating_add_signed(delta).min(count.saturating_sub(1));
+            peek.rendered = None;
+        } else if key.code == KeyCode::Enter
+            && let Some(reference) = peek.refs.as_ref().and_then(|r| r.get(peek.ref_chosen)).cloned()
+        {
+            self.open_file(&reference.path, reference.rev, reference.line);
+        }
+    }
+
+    /// Merge the uses a language server knows into the references of a peek.
+    fn apply_references(&mut self, answer: Answer) -> bool {
+        let position = self.lookup.stack.iter().position(|s| matches!(s, Screen::Peek(p) if p.refs_job == Some(answer.id)));
+        let Some(position) = position else {
+            return false;
+        };
+        let server = answer.server.name();
+        let (at, defs): (Option<Place>, Vec<(String, usize)>) = match &self.lookup.stack[position] {
+            Screen::Peek(peek) => (peek.refs_at.clone(), peek.defs.iter().map(|d| (d.path.clone(), d.line)).collect()),
+            Screen::File(_) => return false,
+        };
+        let workdir = self.repo.workdir().to_path_buf();
+        let mut contents: std::collections::HashMap<(String, Option<Oid>), Option<String>> = Default::default();
+        let mut confirmed: Vec<Reference> = Vec::new();
+        for l in &answer.locations {
+            let path = l.path.strip_prefix(&workdir).unwrap_or(&l.path).to_string_lossy().into_owned();
+            // As for definitions: commit lines in the queried document, disk elsewhere.
+            let rev = at.as_ref().filter(|_| l.in_document).and_then(|p| p.rev);
+            if defs.contains(&(path.clone(), l.line)) {
+                continue;
+            }
+            let content = contents.entry((path.clone(), rev)).or_insert_with(|| self.read_file(&path, rev));
+            let text = content.as_deref().and_then(|c| c.lines().nth(l.line)).unwrap_or("").to_string();
+            confirmed.push(Reference { path, line: l.line, rev, text, confirmed: true });
+        }
+        let Screen::Peek(peek) = &mut self.lookup.stack[position] else {
+            return false;
+        };
+        peek.rendered = None;
+        if let Some(progress) = answer.progress {
+            peek.refs_pending = Some(progress);
+            return true;
+        }
+        peek.refs_pending = None;
+        peek.refs_job = None;
+        match answer.error {
+            Some(error) => peek.refs_source = format!("text search; {server}: {error}"),
+            None if confirmed.is_empty() => peek.refs_source = format!("text search; {server} knows no use of it"),
+            None => {
+                // Keep the lines only the text search saw: the server may not
+                // have indexed every file. They stay marked as unconfirmed.
+                let found = peek.refs.take().unwrap_or_default();
+                let extra: Vec<Reference> =
+                    found.into_iter().filter(|r| !confirmed.iter().any(|c| c.path == r.path && c.line == r.line)).collect();
+                peek.refs_source = if extra.is_empty() { server.into() } else { format!("{server} and text search") };
+                confirmed.extend(extra);
+                confirmed.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+                confirmed.dedup_by(|a, b| a.path == b.path && a.line == b.line);
+                peek.refs = Some(confirmed);
+                peek.ref_chosen = 0;
+            }
+        }
+        true
     }
 }
 
@@ -440,6 +619,22 @@ mod tests {
         let Some(Screen::Peek(peek)) = app.lookup.stack.last() else { panic!("no peek") };
         assert_eq!((peek.symbol.as_str(), peek.defs.len()), ("AddOne", 1));
         assert_eq!((peek.defs[0].line, peek.defs[0].snippet[0].as_str()), (1, "/* Adds one. */"));
+
+        // r lists where the symbol is used; the definition is not a use.
+        press(&mut app, KeyCode::Char('r'));
+        let Some(Screen::Peek(peek)) = app.lookup.stack.last() else { panic!("no peek") };
+        let uses: Vec<(&str, usize, &str)> =
+            peek.refs.as_ref().unwrap().iter().map(|r| (r.path.as_str(), r.line, r.text.trim())).collect();
+        assert!(peek.show_refs);
+        assert_eq!(uses, [("a.c", 8, "return AddOne(AddOne(v));")]);
+        // Enter opens the use; q comes back to the list, r to the definition.
+        press(&mut app, KeyCode::Enter);
+        let Some(Screen::File(view)) = app.lookup.stack.last() else { panic!("no file view") };
+        assert_eq!((view.path.as_str(), view.cursor), ("a.c", 8));
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('r'));
+        let Some(Screen::Peek(peek)) = app.lookup.stack.last() else { panic!("no peek") };
+        assert!(!peek.show_refs);
 
         // Enter opens the file at the definition, as it is in the commit.
         press(&mut app, KeyCode::Enter);

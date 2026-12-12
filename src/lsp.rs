@@ -73,6 +73,8 @@ pub struct Query {
     pub name: String,
     /// Where the symbol was seen. Without it the symbol is searched by name.
     pub at: Option<Document>,
+    /// Ask where the symbol is used rather than what it is. Needs `at`.
+    pub references: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,6 +96,8 @@ pub struct Answer {
     pub hover: Option<String>,
     pub locations: Vec<Location>,
     pub error: Option<String>,
+    /// The locations are uses of the symbol, not its definitions.
+    pub references: bool,
 }
 
 pub struct Lsp {
@@ -123,7 +127,6 @@ impl Lsp {
 }
 
 fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<Answer>) {
-    let reply = |id, progress, hover, locations, error| Answer { id, server, progress, hover, locations, error };
     let mut connection: Option<Connection> = None;
     // Why the server cannot be used, once known. It is not retried.
     let mut unusable: Option<String> = None;
@@ -132,8 +135,10 @@ fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<A
         while let Ok(newer) = queries.try_recv() {
             query = newer;
         }
+        let (id, references) = (query.id, query.references);
+        let reply = |progress, hover, locations, error| Answer { id, server, progress, hover, locations, error, references };
         if connection.is_none() && unusable.is_none() {
-            let _ = answers.send(reply(query.id, Some(format!("starting {}", server.name())), None, Vec::new(), None));
+            let _ = answers.send(reply(Some(format!("starting {}", server.name())), None, Vec::new(), None));
             match Connection::start(server, root) {
                 Ok(c) => connection = Some(c),
                 Err(e) => unusable = Some(format!("{e:#}")),
@@ -142,18 +147,18 @@ fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<A
         let answer = match &mut connection {
             Some(c) => {
                 let progress = |what: String| {
-                    let _ = answers.send(reply(query.id, Some(what), None, Vec::new(), None));
+                    let _ = answers.send(reply(Some(what), None, Vec::new(), None));
                 };
                 match c.look_up(&query, &progress) {
-                    Ok((hover, locations)) => reply(query.id, None, hover, locations, None),
+                    Ok((hover, locations)) => reply(None, hover, locations, None),
                     Err(e) => {
                         // The connection is in an unknown state: start afresh next time.
                         connection = None;
-                        reply(query.id, None, None, Vec::new(), Some(format!("{e:#}")))
+                        reply(None, None, Vec::new(), Some(format!("{e:#}")))
                     }
                 }
             }
-            None => reply(query.id, None, None, Vec::new(), unusable.clone()),
+            None => reply(None, None, Vec::new(), unusable.clone()),
         };
         if answers.send(answer).is_err() {
             break;
@@ -168,6 +173,7 @@ const WARM_UP: Duration = Duration::from_secs(180);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 const MAX_RETRIES: usize = 15;
 const MAX_LOCATIONS: usize = 8;
+const MAX_REFERENCES: usize = 500;
 
 struct Connection {
     server: Server,
@@ -319,6 +325,24 @@ impl Connection {
     }
 
     fn look_up(&mut self, query: &Query, progress: &dyn Fn(String)) -> Result<(Option<String>, Vec<Location>)> {
+        if query.references {
+            let Some(doc) = &query.at else {
+                bail!("no position to find references from");
+            };
+            let uri = self.open(&doc.path, &doc.text)?;
+            let params = json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": doc.line, "character": doc.col },
+                "context": { "includeDeclaration": false },
+            });
+            let mut found = self.retrying(
+                progress,
+                |c| Ok(locations_of(&c.request("textDocument/references", params.clone())?, Some(&uri))),
+                Vec::is_empty,
+            )?;
+            found.truncate(MAX_REFERENCES);
+            return Ok((None, found));
+        }
         let mut hover = None;
         let mut locations = Vec::new();
         if let Some(doc) = &query.at {
