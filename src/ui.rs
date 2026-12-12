@@ -9,6 +9,8 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::app::{App, Focus};
 use crate::session::Session;
 use crate::git::LineKind;
+use crate::highlight::Highlighter;
+use crate::markdown;
 use crate::text::{expand_tabs, wrap};
 use unicode_width::UnicodeWidthStr;
 
@@ -154,6 +156,43 @@ fn draw_message(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Paragraph::new(visible).block(block), area);
 }
 
+/// Background colours, for dark or light terminals.
+struct Tints {
+    added: Color,
+    removed: Color,
+    selected: Color,
+    cursor: Color,
+}
+
+fn tints(light: bool) -> Tints {
+    if light {
+        Tints { added: Color::Indexed(194), removed: Color::Indexed(224), selected: Color::Indexed(153), cursor: Color::Indexed(252) }
+    } else {
+        Tints { added: Color::Indexed(22), removed: Color::Indexed(52), selected: Color::Indexed(24), cursor: Color::Indexed(238) }
+    }
+}
+
+/// Hunks longer than this are shown without syntax colours.
+const MAX_HIGHLIGHTED_HUNK: usize = 5000;
+
+/// Highlight the hunks of lines `top..top + height` that were not seen yet.
+fn highlight_visible(app: &mut App, top: usize, height: usize) {
+    let Some(highlighter) = &app.highlighter else {
+        return;
+    };
+    for l in app.diff.lines.iter().skip(top).take(height) {
+        let Some(h) = l.hunk else { continue };
+        let file = &app.diff.files[l.file];
+        let hunk = &file.hunks[h];
+        app.hunk_styles.entry((l.file, h)).or_insert_with(|| {
+            let lines = &app.diff.lines[hunk.start..hunk.end];
+            (lines.len() <= MAX_HIGHLIGHTED_HUNK)
+                .then(|| highlighter.hunk(&file.path, lines, |l| expand_tabs(&l.text)))
+                .flatten()
+        });
+    }
+}
+
 fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Diff;
     let title = match app.diff.lines.get(app.cursor) {
@@ -162,38 +201,78 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let block = block(title, focused);
     let inner = block.inner(area);
-    let height = inner.height as usize;
+    let (width, height) = (inner.width as usize, inner.height as usize);
     app.diff_view.height = height;
     app.diff_view.total = app.diff.lines.len();
     app.diff_view.top = follow(app.diff_view.top, app.cursor, height);
     let top = app.diff_view.top;
+    highlight_visible(app, top, height);
     let selection = app.selection();
+    let tints = tints(app.light);
 
     let mut lines = Vec::with_capacity(height);
     for (idx, l) in app.diff.lines.iter().enumerate().skip(top).take(height) {
-        let mut style = match l.kind {
+        // Syntax colours for this line, if its hunk could be highlighted.
+        let code = l
+            .hunk
+            .and_then(|h| app.hunk_styles.get(&(l.file, h))?.as_ref())
+            .map(|hunk| &hunk[idx - app.diff.files[l.file].hunks[l.hunk.unwrap()].start])
+            .filter(|pieces| !pieces.is_empty());
+
+        let mut base = match l.kind {
             LineKind::FileHeader => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             LineKind::HunkHeader => Style::new().fg(Color::Cyan),
-            LineKind::Add => Style::new().fg(Color::Green),
-            LineKind::Del => Style::new().fg(Color::Red),
             LineKind::Meta => Style::new().fg(Color::DarkGray),
-            LineKind::Context => Style::new(),
+            LineKind::Add if code.is_none() => Style::new().fg(Color::Green),
+            LineKind::Del if code.is_none() => Style::new().fg(Color::Red),
+            _ => Style::new(),
         };
+        if code.is_some() {
+            match l.kind {
+                LineKind::Add => base = base.bg(tints.added),
+                LineKind::Del => base = base.bg(tints.removed),
+                _ => {}
+            }
+        }
         if selection.is_some_and(|(a, b)| (a..=b).contains(&idx)) {
-            style = style.bg(Color::Indexed(24));
+            base = base.bg(tints.selected);
         }
         if focused && idx == app.cursor {
-            style = style.bg(Color::Indexed(238)).add_modifier(Modifier::BOLD);
+            base = base.bg(tints.cursor).add_modifier(Modifier::BOLD);
         }
-        let text: String = expand_tabs(&l.patch_text()).chars().skip(app.diff_x).collect();
-        // Pad so the background covers the whole row.
-        lines.push(Line::styled(format!("{text:<w$}", w = inner.width as usize), style));
+
+        let pieces: Vec<(Style, String)> = match code {
+            Some(code) => {
+                let (sign, colour) = match l.kind {
+                    LineKind::Add => ("+", Color::Green),
+                    LineKind::Del => ("-", Color::Red),
+                    _ => (" ", Color::Reset),
+                };
+                let sign = (Style::new().fg(colour).add_modifier(Modifier::BOLD), sign.to_string());
+                std::iter::once(sign).chain(code.iter().cloned()).collect()
+            }
+            None => vec![(Style::new(), expand_tabs(&l.patch_text()))],
+        };
+        // Apply the horizontal scroll, then pad so the background fills the row.
+        let mut skip = app.diff_x;
+        let mut used = 0;
+        let mut spans = Vec::with_capacity(pieces.len() + 1);
+        for (style, text) in pieces {
+            let shown: String = text.chars().skip(skip).take(width - used.min(width)).collect();
+            skip = skip.saturating_sub(text.chars().count());
+            used += shown.width();
+            if !shown.is_empty() {
+                spans.push(Span::styled(shown, style));
+            }
+        }
+        spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+        lines.push(Line::from(spans).style(base));
     }
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 /// The conversation as display lines, wrapped to `width`.
-fn chat_lines(session: Option<&Session>, width: usize) -> Vec<Line<'static>> {
+fn chat_lines(session: Option<&Session>, width: usize, highlighter: Option<&Highlighter>) -> Vec<Line<'static>> {
     let dim = Style::new().fg(Color::DarkGray);
     let Some(session) = session.filter(|s| !s.turns.is_empty()) else {
         return wrap("No conversation about this commit yet. Press e to have it explained, or a to ask a question.", width)
@@ -208,15 +287,7 @@ fn chat_lines(session: Option<&Session>, width: usize) -> Vec<Line<'static>> {
             let prefix = if i == 0 { "> " } else { "  " };
             lines.push(Line::styled(format!("{prefix}{l}"), question));
         }
-        if !turn.answer.is_empty() {
-            let mut in_code = false;
-            for l in wrap(turn.answer.trim_end(), width) {
-                let fence = l.trim_start().starts_with("```");
-                let style = if in_code || fence { Style::new().fg(Color::Green) } else { Style::new() };
-                in_code ^= fence;
-                lines.push(Line::styled(l, style));
-            }
-        }
+        lines.extend(markdown::render(&turn.answer, width, highlighter));
         if !turn.done {
             let what = turn.activity.as_deref().unwrap_or("thinking");
             lines.push(Line::styled(format!("... {what}"), dim.add_modifier(Modifier::ITALIC)));
@@ -237,14 +308,23 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     let title = if answering { " Claude (answering, Esc to cancel) " } else { " Claude " };
     let block = block(title, app.focus == Focus::Chat);
     let inner = block.inner(area);
-    let lines = chat_lines(app.session(), inner.width as usize);
-    app.chat_view.height = inner.height as usize;
+    let (width, height) = (inner.width as usize, inner.height as usize);
+
+    // Rendering markdown and code is not free: redo it only when the
+    // conversation or the pane width changed.
+    let key = (app.current_oid(), width, app.session().map_or(0, |s| s.revision));
+    if app.chat_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+        let lines = chat_lines(app.session(), width, app.highlighter.as_ref());
+        app.chat_cache = Some((key, lines));
+    }
+    let lines = &app.chat_cache.as_ref().unwrap().1;
+    app.chat_view.height = height;
     app.chat_view.total = lines.len();
     if app.chat_follow {
         app.chat_view.top = app.chat_view.max_top();
     }
     app.chat_view.by(0);
-    let visible: Vec<Line> = lines.into_iter().skip(app.chat_view.top).take(inner.height as usize).collect();
+    let visible: Vec<Line> = lines.iter().skip(app.chat_view.top).take(height).cloned().collect();
     f.render_widget(Paragraph::new(visible).block(block), area);
 }
 

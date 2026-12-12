@@ -45,6 +45,14 @@ struct Cli {
     #[arg(long)]
     no_bell: bool,
 
+    /// Do not colour code by syntax
+    #[arg(long)]
+    no_highlight: bool,
+
+    /// Use background colours suited to a light terminal
+    #[arg(long)]
+    light: bool,
+
     /// Revisions and options, passed to `git rev-list`
     /// (e.g. `origin/master..my-branch`, `HEAD -- src/`). Default: HEAD
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "REVISIONS")]
@@ -56,6 +64,10 @@ fn main() -> Result<()> {
     let repo = git::Repo::open(cli.repo.as_deref().unwrap_or(".".as_ref()))?;
     let assistant = ClaudeCli { program: cli.claude, model: cli.model };
     let mut app = App::new(repo, cli.revs, Box::new(assistant))?;
+    if cli.no_highlight {
+        app.highlighter = None;
+    }
+    app.light = cli.light;
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);

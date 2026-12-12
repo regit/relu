@@ -18,11 +18,20 @@ pub struct Session {
     /// Assistant-side identifier used to continue the conversation.
     pub id: Option<String>,
     pub turns: Vec<Turn>,
+    /// Bumped on every change, so a rendering of the session can be cached.
+    pub revision: u64,
 }
 
 impl Session {
     /// Apply an assistant event to the turn in progress.
+    /// Open a new turn for a question about to be answered.
+    pub fn start_turn(&mut self, question: String) {
+        self.turns.push(Turn { question, ..Turn::default() });
+        self.revision += 1;
+    }
+
     pub fn apply(&mut self, event: Event) {
+        self.revision += 1;
         if let Event::Session(id) = event {
             self.id = Some(id);
             return;
@@ -62,7 +71,7 @@ mod tests {
     fn events_build_up_the_last_turn() {
         let mut s = Session::default();
         s.apply(Event::Text("ignored, no turn".into()));
-        s.turns.push(Turn { question: "q".into(), ..Turn::default() });
+        s.start_turn("q".into());
         s.apply(Event::Session("id1".into()));
         s.apply(Event::Break);
         s.apply(Event::Text("Let me look.".into()));

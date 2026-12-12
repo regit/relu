@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use git2::Oid;
+use ratatui::text::Line;
 
 use crate::assistant::{Assistant, Event, Request, Running};
 use crate::git::{CommitDetail, CommitDiff, CommitInfo, Repo};
 use crate::prompt::{self, Scope};
-use crate::session::{Session, Turn};
+use crate::highlight::{Highlighter, Styled};
+use crate::session::Session;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -88,6 +90,17 @@ pub struct App {
     /// Keep the chat scrolled to the newest text.
     pub chat_follow: bool,
     pub input: Option<Input>,
+    /// The conversation as drawn last time, for the same commit, width and
+    /// session revision.
+    pub chat_cache: Option<((Oid, usize, u64), Vec<Line<'static>>)>,
+
+    /// None when syntax highlighting is turned off.
+    pub highlighter: Option<Highlighter>,
+    /// Highlighted hunks of the diff on screen, by (file, hunk), filled as
+    /// they come into view. None for a file type that is not known.
+    pub hunk_styles: HashMap<(usize, usize), Option<Vec<Styled>>>,
+    /// Use background tints suited to a light terminal.
+    pub light: bool,
 
     pub focus: Focus,
     pub zoom: bool,
@@ -128,6 +141,10 @@ impl App {
             chat_view: Scroll::default(),
             chat_follow: true,
             input: None,
+            chat_cache: None,
+            highlighter: Some(Highlighter::new()),
+            hunk_styles: HashMap::new(),
+            light: false,
             focus: Focus::Commits,
             zoom: false,
             status: String::new(),
@@ -179,6 +196,7 @@ impl App {
         self.diff_view.top = 0;
         self.diff_x = 0;
         self.anchor = None;
+        self.hunk_styles.clear();
         self.message_view.top = 0;
         self.chat_view.top = 0;
         self.chat_follow = true;
@@ -310,7 +328,7 @@ impl App {
         };
         match self.assistant.ask(request) {
             Ok(running) => {
-                session.turns.push(Turn { question: label, ..Turn::default() });
+                session.start_turn(label);
                 self.running = Some((oid, running));
                 self.chat_visible = true;
                 self.chat_follow = true;

@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- Answers are rendered as markdown: bold, italic, code spans, lists, quotes,
+  headings, links and code blocks, instead of showing the raw markup.
+- Syntax highlighting of the code in the diff, by file type, and of code
+  blocks in answers. Colours come from the terminal's own palette; added and
+  removed lines are told apart by their sign and a background tint.
+- `--light` for background tints suited to a light terminal, `--no-highlight`
+  to turn syntax colours off.
+
 ## [0.5.0] - 2026-12-12
 
 ### Changed

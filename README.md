@@ -36,6 +36,11 @@ relu watches the repository: when commits arrive (for example from a Claude
 Code session working in the same tree) the list updates in place and the new
 commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.
 
+Code in the diff and in answers is coloured by syntax with the terminal's own
+16 colours, and answers are rendered as markdown. Added and removed lines get
+a background tint: pass `--light` on a light terminal, or `--no-highlight` to
+go back to plain green and red lines.
+
 ## Keys
 
 | Key | Action |
