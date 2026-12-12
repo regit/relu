@@ -8,9 +8,12 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 git2 = { version = "0.21.0", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-default-fancy"] }
 unicode-width = "0.2.3"
 uuid = { version = "1.29.3", features = ["v4"] }
 

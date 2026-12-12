@@ -1,6 +1,8 @@
 mod app;
 mod assistant;
 mod git;
+mod highlight;
+mod markdown;
 mod prompt;
 mod session;
 mod text;
