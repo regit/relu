@@ -10,6 +10,9 @@ use crate::text::expand_tabs;
 
 type Chars = Vec<(char, Style)>;
 
+/// Colour of inline code spans.
+pub const CODE_FG: Color = Color::Yellow;
+
 /// Gutter drawn in front of code block lines.
 const CODE_GUTTER: &str = "│ ";
 
@@ -141,7 +144,7 @@ impl Renderer<'_> {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => self.text(&t, self.style()),
-            Event::Code(t) => self.text(&t, self.style().fg(Color::Yellow)),
+            Event::Code(t) => self.text(&t, self.style().fg(CODE_FG)),
             Event::SoftBreak => self.text(" ", self.style()),
             Event::HardBreak => self.inline.push(('\n', Style::new())),
             Event::Rule => {

@@ -62,10 +62,25 @@ go back to plain green and red lines.
 | `E` | ask Claude to explain the whole commit |
 | `v` | start / stop selecting lines in the diff |
 | `a` | ask a question: about the selected lines, or else about the commit |
+| `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
 | `c` | show / hide the Claude pane |
 | `z` | zoom the focused pane |
 | `Esc` | drop the selection, else cancel the running request, else clear the highlight of the lines last asked about |
 | `q` | back to the commit list, then quit (`Q` quits at once) |
+
+### Symbol lookup
+
+`d` lists the identifiers of the current line; press the letter in front of one
+(a single identifier is looked up at once). The peek window that opens shows
+the definition and the comment above it.
+
+| Key | In the peek window |
+| --- | --- |
+| `j`/`k` | scroll |
+| `Tab` | choose the next definition when several were found |
+| `Enter` | open the file at the chosen definition (`d` works there too) |
+| `e` | ask Claude to explain the symbol |
+| `q` / `Esc` | back one step |
 
 ## Build
 

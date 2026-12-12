@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-12
+
+### Added
+
+- Symbol lookup with `d`, from a line of the diff or from the code quoted in
+  an answer: pick an identifier, and a peek window shows its definition with
+  the comment above it. Definitions are found by text search in the tree of
+  the commit on screen (C, Rust and Python definitions are recognised).
+- From the peek, `Enter` opens the whole file at the definition, as it is in
+  that commit; `d` works there too, so lookups can be chained, and `q` goes
+  back one step. `e` asks Claude to explain the symbol.
+
 ## [0.8.1] - 2026-12-12
 
 ### Fixed

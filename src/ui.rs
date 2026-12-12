@@ -14,6 +14,8 @@ use crate::markdown;
 use crate::text::{expand_tabs, wrap};
 use unicode_width::UnicodeWidthStr;
 
+mod lookup;
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     let [main, bottom] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
     if app.zoom {
@@ -29,6 +31,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_pane(f, app, Focus::Message, message);
         draw_right(f, app, right);
     }
+    lookup::draw(f, app, main);
     draw_bottom(f, app, bottom);
 }
 

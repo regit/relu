@@ -50,6 +50,14 @@ impl Highlighter {
             .collect()
     }
 
+    /// Highlight the lines of a whole file, or of a piece of it. None if
+    /// the file type is unknown.
+    pub fn file(&self, path: &str, lines: &[String]) -> Option<Vec<Styled>> {
+        let syntax = self.syntax_for_path(path)?;
+        let mut state = HighlightLines::new(syntax, &self.theme);
+        Some(lines.iter().map(|l| self.line(&mut state, l)).collect())
+    }
+
     /// Highlight a block of code in the language named `lang` (as written
     /// after a markdown code fence). None if the language is unknown.
     pub fn code(&self, lang: &str, code: &str) -> Option<Vec<Styled>> {

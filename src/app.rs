@@ -14,6 +14,8 @@ use crate::prompt::{self, Scope};
 use crate::highlight::{Highlighter, Styled};
 use crate::session::Session;
 
+pub mod lookup;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Commits,
@@ -45,6 +47,24 @@ impl Scroll {
 pub struct Input {
     pub scope: Scope,
     pub text: String,
+}
+
+/// The cursor or scroll movement a key stands for, in lines, for a pane
+/// `height` lines high.
+fn motion(key: KeyEvent, ctrl: bool, height: usize) -> Option<isize> {
+    let page = height.saturating_sub(1).max(1) as isize;
+    let far = isize::MAX / 2;
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => Some(1),
+        KeyCode::Char('k') | KeyCode::Up => Some(-1),
+        KeyCode::Char('d') if ctrl => Some(page / 2),
+        KeyCode::Char('u') if ctrl => Some(-page / 2),
+        KeyCode::PageDown | KeyCode::Char(' ') => Some(page),
+        KeyCode::PageUp | KeyCode::Char('b') => Some(-page),
+        KeyCode::Char('g') | KeyCode::Home => Some(-far),
+        KeyCode::Char('G') | KeyCode::End => Some(far),
+        _ => None,
+    }
 }
 
 const REFRESH_EVERY: Duration = Duration::from_secs(2);
@@ -107,6 +127,9 @@ pub struct App {
     /// Use background tints suited to a light terminal.
     pub light: bool,
 
+    /// Symbol lookup screens shown over the panes.
+    pub lookup: lookup::Lookup,
+
     pub focus: Focus,
     pub zoom: bool,
     pub status: String,
@@ -153,6 +176,7 @@ impl App {
             highlighter: Some(Highlighter::new()),
             hunk_styles: HashMap::new(),
             light: false,
+            lookup: lookup::Lookup::default(),
             focus: Focus::Commits,
             zoom: false,
             status: String::new(),
@@ -461,6 +485,9 @@ impl App {
             return;
         }
         self.status.clear();
+        if self.on_lookup_key(key, ctrl) {
+            return;
+        }
         if self.on_global_key(key) {
             return;
         }
@@ -472,18 +499,7 @@ impl App {
         }
         .saturating_sub(1)
         .max(1) as isize;
-        let far = isize::MAX / 2;
-        let motion = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => Some(1),
-            KeyCode::Char('k') | KeyCode::Up => Some(-1),
-            KeyCode::Char('d') if ctrl => Some(page / 2),
-            KeyCode::Char('u') if ctrl => Some(-page / 2),
-            KeyCode::PageDown | KeyCode::Char(' ') => Some(page),
-            KeyCode::PageUp | KeyCode::Char('b') => Some(-page),
-            KeyCode::Char('g') | KeyCode::Home => Some(-far),
-            KeyCode::Char('G') | KeyCode::End => Some(far),
-            _ => None,
-        };
+        let motion = motion(key, ctrl, page as usize + 1);
         if let Some(delta) = motion {
             self.scroll_focused(delta);
             return;
@@ -621,22 +637,26 @@ impl App {
 
     /// One-line key reminder for the bottom bar.
     pub fn hints(&self) -> String {
+        if let Some(hints) = self.lookup_hints() {
+            return hints;
+        }
         let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit";
         match self.focus {
             Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
-            Focus::Diff => format!("e explain hunk  E explain commit  v select  [/] hunk  {{/}} file  {common}"),
+            Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  {common}"),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
+            Focus::Chat => format!("j/k scroll  d symbol  e explain  {common}"),
             _ => format!("j/k scroll  e explain  {common}"),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::git::tests::{commit, sample};
 
-    struct NoAssistant;
+    pub(crate) struct NoAssistant;
 
     impl Assistant for NoAssistant {
         fn ask(&self, _: Request) -> Result<Running> {

@@ -5,6 +5,7 @@ mod highlight;
 mod markdown;
 mod prompt;
 mod session;
+mod symbols;
 mod text;
 mod ui;
 

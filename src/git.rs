@@ -230,6 +230,36 @@ impl Repo {
             .collect()
     }
 
+    /// Content of the file at `path` as of commit `oid`.
+    pub fn file_at(&self, oid: Oid, path: &str) -> Option<String> {
+        let tree = self.repo.find_commit(oid).ok()?.tree().ok()?;
+        let entry = tree.get_path(Path::new(path)).ok()?;
+        let blob = self.repo.find_blob(entry.id()).ok()?;
+        Some(String::from_utf8_lossy(blob.content()).into_owned())
+    }
+
+    /// Search the tree of commit `oid` for lines matching any of the extended
+    /// regular expressions. Returns (path, 0-based line, text).
+    pub fn grep(&self, oid: Oid, patterns: &[String]) -> Vec<(String, usize, String)> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&self.workdir).args(["grep", "-n", "-I", "-E"]);
+        for p in patterns {
+            cmd.arg("-e").arg(p);
+        }
+        let Ok(out) = cmd.arg(oid.to_string()).output() else {
+            return Vec::new();
+        };
+        let prefix = format!("{oid}:");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.strip_prefix(&prefix)?.splitn(3, ':');
+                let (path, line, text) = (parts.next()?, parts.next()?, parts.next()?);
+                Some((path.to_string(), line.parse::<usize>().ok()?.checked_sub(1)?, text.to_string()))
+            })
+            .collect()
+    }
+
     /// List commits by delegating to `git rev-list`, so every revision syntax
     /// and option git understands (ranges, `--author`, `-- paths`…) works.
     pub fn list_commits(&self, args: &[String]) -> Result<Vec<Oid>> {
