@@ -45,6 +45,7 @@ pub struct Input {
 }
 
 const EXPLAIN_COMMIT: &str = "Explain this commit: what it changes, why, and what a reviewer should check.";
+const EXPLAIN_HUNK: &str = "Explain this hunk: what it does and why the commit needs it.";
 
 pub struct App {
     pub repo: Repo,
@@ -60,6 +61,8 @@ pub struct App {
     pub diff_view: Scroll,
     /// Horizontal scroll of the diff pane, in columns.
     pub diff_x: usize,
+    /// Where a line selection started (`v`); it extends to the cursor.
+    anchor: Option<usize>,
     pub message_view: Scroll,
 
     assistant: Box<dyn Assistant>,
@@ -91,6 +94,7 @@ impl App {
             cursor: 0,
             diff_view: Scroll::default(),
             diff_x: 0,
+            anchor: None,
             message_view: Scroll::default(),
             assistant,
             sessions: HashMap::new(),
@@ -147,6 +151,7 @@ impl App {
         self.cursor = 0;
         self.diff_view.top = 0;
         self.diff_x = 0;
+        self.anchor = None;
         self.message_view.top = 0;
         self.chat_view.top = 0;
         self.chat_follow = true;
@@ -255,8 +260,11 @@ impl App {
         self.status = "request cancelled".into();
     }
 
+    /// Open the question line: about the selected lines if there are any,
+    /// about the whole commit otherwise.
     fn open_input(&mut self) {
-        self.input = Some(Input { scope: Scope::Commit, text: String::new() });
+        let scope = self.selection().map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
+        self.input = Some(Input { scope, text: String::new() });
     }
 
     /// What the question being typed is about, for the input prompt.
@@ -280,6 +288,18 @@ impl App {
             scope => format!("[{}] {question}", self.scope_label(scope)),
         };
         self.ask(input.scope, label, question);
+        self.anchor = None;
+    }
+
+    /// Ask for an explanation of the hunk under the cursor.
+    fn explain_hunk(&mut self) {
+        let hunk = self.diff.lines.get(self.cursor).and_then(|l| Some(&self.diff.files[l.file].hunks[l.hunk?]));
+        let Some((start, end)) = hunk.map(|h| (h.start, h.end - 1)) else {
+            self.status = "no hunk under the cursor".into();
+            return;
+        };
+        let label = format!("[{}] Explain this hunk", prompt::describe_lines(&self.diff, start, end));
+        self.ask(Scope::Lines(start, end), label, EXPLAIN_HUNK);
     }
 
     // ----- keys -----
@@ -386,7 +406,9 @@ impl App {
     }
 
     fn on_escape(&mut self) {
-        if self.running.is_some() {
+        if self.anchor.take().is_some() {
+            // Selection dropped; nothing else to do.
+        } else if self.running.is_some() {
             self.cancel_request();
         } else {
             self.zoom = false;
@@ -433,6 +455,8 @@ impl App {
                 let t = self.file_starts().rev().find(|s| *s < cur);
                 self.jump(t, "files");
             }
+            KeyCode::Char('v') => self.anchor = if self.anchor.is_some() { None } else { Some(cur) },
+            KeyCode::Char('E') => self.explain_hunk(),
             KeyCode::Char('l') | KeyCode::Right => self.diff_x += 8,
             KeyCode::Char('h') | KeyCode::Left => self.diff_x = self.diff_x.saturating_sub(8),
             _ => {}
@@ -441,14 +465,15 @@ impl App {
 
     /// Selected line range in the diff (inclusive), if any.
     pub fn selection(&self) -> Option<(usize, usize)> {
-        None
+        self.anchor.map(|a| (a.min(self.cursor), a.max(self.cursor)))
     }
 
     /// One-line key reminder for the bottom bar.
     pub fn hints(&self) -> String {
         let common = "e explain  a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit";
         match self.focus {
-            Focus::Diff => format!("j/k move  [/] hunk  {{/}} file  {common}"),
+            Focus::Diff if self.anchor.is_some() => "j/k extend selection  a ask about it  Esc drop selection".into(),
+            Focus::Diff => format!("v select  E explain hunk  [/] hunk  {{/}} file  {common}"),
             Focus::Commits => format!("j/k move  Enter diff  {common}"),
             _ => format!("j/k scroll  {common}"),
         }

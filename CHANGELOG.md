@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- Line selection in the diff (`v`, then move): `a` asks Claude about exactly
+  the selected lines, sent with their file, line numbers and hunk header.
+- `E` explains the hunk under the cursor.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
