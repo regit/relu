@@ -1,3 +1,4 @@
-fn main() {
-    println!("Hello, world!");
-}
+mod git;
+mod text;
+
+fn main() {}

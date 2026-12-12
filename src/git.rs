@@ -1,0 +1,372 @@
+//! Read-only access to the repository under review: commit list, commit
+//! details and a flat, line-addressable diff model.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use git2::{DiffFindOptions, DiffFormat, Oid, Repository};
+
+pub struct Repo {
+    repo: Repository,
+    workdir: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommitInfo {
+    pub short: String,
+    pub summary: String,
+    pub author: String,
+    pub date: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommitDetail {
+    pub sha: String,
+    pub short: String,
+    pub summary: String,
+    /// `Name <email>`
+    pub author: String,
+    pub date: String,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    FileHeader,
+    HunkHeader,
+    Context,
+    Add,
+    Del,
+    Meta,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub text: String,
+    /// Index into `CommitDiff::files`.
+    pub file: usize,
+    /// Index into the file's `hunks`, when the line belongs to one.
+    pub hunk: Option<usize>,
+    pub old_no: Option<u32>,
+    pub new_no: Option<u32>,
+}
+
+impl DiffLine {
+    /// The line as it appears in a unified diff.
+    pub fn patch_text(&self) -> String {
+        match self.kind {
+            LineKind::Add => format!("+{}", self.text),
+            LineKind::Del => format!("-{}", self.text),
+            LineKind::Context => format!(" {}", self.text),
+            _ => self.text.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Hunk {
+    /// Index of the hunk header in `CommitDiff::lines`.
+    pub start: usize,
+    /// One past the last line of the hunk.
+    pub end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileDiff {
+    pub path: String,
+    /// Single-letter status as in `git show --name-status`.
+    pub status: char,
+    /// Index of the first header line in `CommitDiff::lines`.
+    pub start: usize,
+    pub hunks: Vec<Hunk>,
+    pub added: usize,
+    pub deleted: usize,
+}
+
+/// A commit's diff against its first parent, flattened into lines so that the
+/// UI can address, scroll and select by line index.
+#[derive(Clone, Debug, Default)]
+pub struct CommitDiff {
+    pub files: Vec<FileDiff>,
+    pub lines: Vec<DiffLine>,
+}
+
+impl CommitDiff {
+    /// The whole diff as unified patch text.
+    pub fn patch_text(&self) -> String {
+        self.range_text(0, self.lines.len())
+    }
+
+    /// Patch text of lines `start..end`.
+    pub fn range_text(&self, start: usize, end: usize) -> String {
+        let mut out = String::new();
+        for l in &self.lines[start.min(self.lines.len())..end.min(self.lines.len())] {
+            out.push_str(&l.patch_text());
+            out.push('\n');
+        }
+        out
+    }
+}
+
+impl Repo {
+    pub fn open(path: &Path) -> Result<Self> {
+        let repo = Repository::discover(path)
+            .with_context(|| format!("no git repository found at {}", path.display()))?;
+        let workdir = repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf();
+        Ok(Self { repo, workdir })
+    }
+
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    /// List commits by delegating to `git rev-list`, so every revision syntax
+    /// and option git understands (ranges, `--author`, `-- paths`…) works.
+    pub fn list_commits(&self, args: &[String]) -> Result<Vec<Oid>> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&self.workdir).arg("rev-list");
+        if args.first().is_none_or(|a| a == "--") {
+            cmd.arg("HEAD");
+        }
+        let out = cmd.args(args).output().context("failed to run git rev-list")?;
+        if !out.status.success() {
+            bail!("git rev-list: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| Oid::from_str(l.trim()).context("unexpected git rev-list output"))
+            .collect()
+    }
+
+    pub fn info(&self, oid: Oid) -> Result<CommitInfo> {
+        let c = self.repo.find_commit(oid)?;
+        let t = c.author().when();
+        Ok(CommitInfo {
+            short: short(oid),
+            summary: c.summary().ok().flatten().unwrap_or("").to_string(),
+            author: c.author().name().unwrap_or("").to_string(),
+            date: format_time(t.seconds(), t.offset_minutes())[..10].to_string(),
+        })
+    }
+
+    pub fn detail(&self, oid: Oid) -> Result<CommitDetail> {
+        let c = self.repo.find_commit(oid)?;
+        let a = c.author();
+        let t = a.when();
+        Ok(CommitDetail {
+            sha: oid.to_string(),
+            short: short(oid),
+            summary: c.summary().ok().flatten().unwrap_or("").to_string(),
+            author: format!("{} <{}>", a.name().unwrap_or(""), a.email().unwrap_or("")),
+            date: format_time(t.seconds(), t.offset_minutes()),
+            message: c.message().unwrap_or("").trim_end().to_string(),
+        })
+    }
+
+    /// Diff of a commit against its first parent (or the empty tree).
+    pub fn diff(&self, oid: Oid) -> Result<CommitDiff> {
+        let commit = self.repo.find_commit(oid)?;
+        let tree = commit.tree()?;
+        let parent = match commit.parent_count() {
+            0 => None,
+            _ => Some(commit.parent(0)?.tree()?),
+        };
+        let mut diff = self.repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), None)?;
+        diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+
+        let mut out = CommitDiff::default();
+        diff.print(DiffFormat::Patch, |delta, _hunk, line| {
+            let text = String::from_utf8_lossy(line.content());
+            let origin = line.origin();
+            if origin == 'F' {
+                let path = delta
+                    .new_file()
+                    .path()
+                    .or_else(|| delta.old_file().path())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                out.files.push(FileDiff {
+                    path,
+                    status: status_letter(delta.status()),
+                    start: out.lines.len(),
+                    hunks: Vec::new(),
+                    added: 0,
+                    deleted: 0,
+                });
+            }
+            let Some(file) = out.files.len().checked_sub(1) else {
+                return true;
+            };
+            let at = out.lines.len();
+            let f = &mut out.files[file];
+            let (kind, hunk) = match origin {
+                'F' => (LineKind::FileHeader, None),
+                'H' => {
+                    f.hunks.push(Hunk { start: at, end: at });
+                    (LineKind::HunkHeader, Some(f.hunks.len() - 1))
+                }
+                '+' => (LineKind::Add, f.hunks.len().checked_sub(1)),
+                '-' => (LineKind::Del, f.hunks.len().checked_sub(1)),
+                ' ' => (LineKind::Context, f.hunks.len().checked_sub(1)),
+                _ => (LineKind::Meta, f.hunks.len().checked_sub(1)),
+            };
+            match kind {
+                LineKind::Add => f.added += 1,
+                LineKind::Del => f.deleted += 1,
+                _ => {}
+            }
+            // File headers and "no newline" markers span several lines.
+            for part in text.lines().filter(|p| !p.is_empty() || origin != 'F') {
+                if kind == LineKind::Meta && part.is_empty() {
+                    continue;
+                }
+                out.lines.push(DiffLine {
+                    kind,
+                    text: part.to_string(),
+                    file,
+                    hunk,
+                    old_no: line.old_lineno(),
+                    new_no: line.new_lineno(),
+                });
+            }
+            // An added/removed/context line that is empty yields no `lines()` item.
+            if text.lines().next().is_none() && matches!(origin, '+' | '-' | ' ') {
+                out.lines.push(DiffLine {
+                    kind,
+                    text: String::new(),
+                    file,
+                    hunk,
+                    old_no: line.old_lineno(),
+                    new_no: line.new_lineno(),
+                });
+            }
+            if let Some(h) = out.files[file].hunks.last_mut() {
+                h.end = out.lines.len();
+            }
+            true
+        })?;
+        Ok(out)
+    }
+}
+
+fn short(oid: Oid) -> String {
+    oid.to_string()[..10].to_string()
+}
+
+fn status_letter(s: git2::Delta) -> char {
+    match s {
+        git2::Delta::Added => 'A',
+        git2::Delta::Deleted => 'D',
+        git2::Delta::Renamed => 'R',
+        git2::Delta::Copied => 'C',
+        git2::Delta::Typechange => 'T',
+        _ => 'M',
+    }
+}
+
+/// `YYYY-MM-DD HH:MM +ZZZZ` in the commit's own time zone.
+fn format_time(secs: i64, offset_min: i32) -> String {
+    let local = secs + i64::from(offset_min) * 60;
+    let (days, rem) = (local.div_euclid(86400), local.rem_euclid(86400));
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let sign = if offset_min < 0 { '-' } else { '+' };
+    let off = offset_min.abs();
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} {sign}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        off / 60,
+        off % 60
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use git2::{Signature, Time};
+    use std::fs;
+
+    fn commit(repo: &Repository, msg: &str) -> Oid {
+        let mut index = repo.index().unwrap();
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = Signature::new("Ada", "ada@example.org", &Time::new(1_700_000_000, 60)).unwrap();
+        let parents: Vec<_> = repo.head().ok().map(|h| h.peel_to_commit().unwrap()).into_iter().collect();
+        let refs: Vec<_> = parents.iter().collect();
+        repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &refs).unwrap()
+    }
+
+    /// A repository with two commits: the second edits `a.c` and adds `b.txt`.
+    pub(crate) fn sample() -> (tempfile::TempDir, Repo, Oid) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        fs::write(dir.path().join("a.c"), "int a;\nint b;\nint c;\n").unwrap();
+        commit(&repo, "first\n");
+        fs::write(dir.path().join("a.c"), "int a;\nlong b;\n\nint c;\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "hello\n").unwrap();
+        let second = commit(&repo, "second: change b\n\nBody text.\n");
+        drop(repo);
+        let r = Repo::open(dir.path()).unwrap();
+        (dir, r, second)
+    }
+
+    #[test]
+    fn lists_commits_newest_first() {
+        let (_dir, repo, second) = sample();
+        let list = repo.list_commits(&[]).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0], second);
+        assert_eq!(repo.list_commits(&["HEAD~1..HEAD".into()]).unwrap(), vec![second]);
+        assert_eq!(repo.list_commits(&["--".into(), "b.txt".into()]).unwrap(), vec![second]);
+    }
+
+    #[test]
+    fn detail_has_message_author_and_date() {
+        let (_dir, repo, second) = sample();
+        let d = repo.detail(second).unwrap();
+        assert_eq!(d.summary, "second: change b");
+        assert_eq!(d.message, "second: change b\n\nBody text.");
+        assert_eq!(d.author, "Ada <ada@example.org>");
+        assert_eq!(d.date, "2023-11-14 23:13 +0100");
+        assert_eq!(repo.info(second).unwrap().date, "2023-11-14");
+    }
+
+    #[test]
+    fn diff_is_flat_and_addressable() {
+        let (_dir, repo, second) = sample();
+        let d = repo.diff(second).unwrap();
+        assert_eq!(d.files.len(), 2);
+        let a = &d.files[0];
+        assert_eq!((a.path.as_str(), a.status, a.added, a.deleted), ("a.c", 'M', 2, 1));
+        assert_eq!(d.files[1].status, 'A');
+        assert_eq!(a.hunks.len(), 1);
+        let h = &a.hunks[0];
+        assert_eq!(d.lines[h.start].kind, LineKind::HunkHeader);
+        let body: Vec<String> = d.lines[h.start + 1..h.end].iter().map(DiffLine::patch_text).collect();
+        assert_eq!(body, [" int a;", "-int b;", "+long b;", "+", " int c;"]);
+        let added = &d.lines[h.start + 3];
+        assert_eq!((added.new_no, added.old_no, added.hunk), (Some(2), None, Some(0)));
+        assert_eq!(d.lines[a.start].text, "diff --git a/a.c b/a.c");
+        assert_eq!(d.files[1].start, h.end);
+    }
+
+    #[test]
+    fn root_commit_diffs_against_empty_tree() {
+        let (_dir, repo, _) = sample();
+        let first = repo.list_commits(&[]).unwrap()[1];
+        let d = repo.diff(first).unwrap();
+        assert_eq!(d.files.len(), 1);
+        assert_eq!(d.files[0].added, 3);
+    }
+}
