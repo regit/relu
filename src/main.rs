@@ -1,4 +1,6 @@
 mod app;
+mod assistant;
+mod prompt;
 mod git;
 mod text;
 mod ui;

@@ -1,0 +1,224 @@
+//! The assistant backend: ask a question, get a stream of events back.
+//!
+//! The only implementation drives the `claude` CLI in headless mode from the
+//! reviewed repository, so Claude can read the code around a change. Tools
+//! are restricted to read-only ones.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    /// Identifier to pass as `Request::resume` for follow-up questions.
+    Session(String),
+    /// A piece of the answer.
+    Text(String),
+    /// A new block of answer text starts (after tool use, typically).
+    Break,
+    /// The assistant is using a tool; short human-readable description.
+    Tool(String),
+    /// End of the answer. No more events follow.
+    Done { error: Option<String> },
+}
+
+pub struct Request {
+    pub prompt: String,
+    pub system: String,
+    /// Session to continue, if any.
+    pub resume: Option<String>,
+    /// Directory to run in: the repository under review.
+    pub cwd: PathBuf,
+}
+
+/// A request in flight.
+pub struct Running {
+    pub events: Receiver<Event>,
+    cancel: Box<dyn Fn() + Send>,
+}
+
+impl Running {
+    pub fn cancel(&self) {
+        (self.cancel)();
+    }
+}
+
+pub trait Assistant {
+    fn ask(&self, request: Request) -> Result<Running>;
+}
+
+/// Tools Claude may use without asking: reading only.
+const ALLOWED_TOOLS: &str = "Read,Grep,Glob,Bash(git show:*),Bash(git log:*),\
+Bash(git blame:*),Bash(git diff:*),Bash(git grep:*),Bash(git ls-files:*)";
+const DENIED_TOOLS: &str = "Edit,Write,NotebookEdit";
+
+pub struct ClaudeCli {
+    pub program: String,
+    pub model: Option<String>,
+}
+
+impl Assistant for ClaudeCli {
+    fn ask(&self, request: Request) -> Result<Running> {
+        let mut cmd = Command::new(&self.program);
+        cmd.current_dir(&request.cwd)
+            .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+            .args(["--allowedTools", ALLOWED_TOOLS])
+            .args(["--disallowedTools", DENIED_TOOLS])
+            .arg("--strict-mcp-config")
+            .args(["--append-system-prompt", &request.system]);
+        if let Some(model) = &self.model {
+            cmd.args(["--model", model]);
+        }
+        if let Some(id) = &request.resume {
+            cmd.args(["--resume", id]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("cannot run `{}` (is Claude Code installed?)", self.program))?;
+
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let child = Arc::new(Mutex::new(child));
+        let (tx, events) = mpsc::channel();
+
+        // The prompt goes through stdin: it can be far too long for argv.
+        let prompt = request.prompt;
+        thread::spawn(move || {
+            let _ = stdin.write_all(prompt.as_bytes());
+        });
+        let errors = thread::spawn(move || {
+            let mut s = String::new();
+            let _ = stderr.read_to_string(&mut s);
+            s
+        });
+        let waiter = Arc::clone(&child);
+        thread::spawn(move || {
+            let mut done = false;
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                for event in parse_line(&line) {
+                    done |= matches!(event, Event::Done { .. });
+                    if tx.send(event).is_err() {
+                        return;
+                    }
+                }
+            }
+            let status = waiter.lock().unwrap().wait();
+            if !done {
+                let stderr = errors.join().unwrap_or_default();
+                let error = match stderr.trim() {
+                    "" => format!("claude exited without an answer ({status:?})"),
+                    s => s.to_string(),
+                };
+                let _ = tx.send(Event::Done { error: Some(error) });
+            }
+        });
+
+        let cancel = Box::new(move || {
+            let _ = child.lock().map(|mut c: std::sync::MutexGuard<Child>| c.kill());
+        });
+        Ok(Running { events, cancel })
+    }
+}
+
+/// Translate one line of `claude --output-format stream-json` output.
+pub fn parse_line(line: &str) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    // Ignore what sub-agents say; only the main conversation is shown.
+    if !v["parent_tool_use_id"].is_null() {
+        return Vec::new();
+    }
+    match v["type"].as_str() {
+        Some("system") if v["subtype"] == "init" => {
+            v["session_id"].as_str().map(|id| Event::Session(id.into())).into_iter().collect()
+        }
+        Some("stream_event") => {
+            let e = &v["event"];
+            match e["type"].as_str() {
+                Some("content_block_start") if e["content_block"]["type"] == "text" => vec![Event::Break],
+                Some("content_block_delta") if e["delta"]["type"] == "text_delta" => {
+                    vec![Event::Text(e["delta"]["text"].as_str().unwrap_or("").into())]
+                }
+                _ => Vec::new(),
+            }
+        }
+        // Text already arrived through stream events; only tool calls are new here.
+        Some("assistant") => v["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == "tool_use")
+            .map(|b| Event::Tool(describe_tool(b)))
+            .collect(),
+        Some("result") => {
+            let failed = v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success";
+            let error = failed.then(|| {
+                v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("request failed").to_string()
+            });
+            vec![Event::Done { error }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn describe_tool(block: &Value) -> String {
+    let name = block["name"].as_str().unwrap_or("tool");
+    let input = &block["input"];
+    let arg = ["file_path", "command", "pattern", "path"]
+        .iter()
+        .find_map(|k| input[*k].as_str())
+        .unwrap_or("");
+    format!("{name} {arg}").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_conversation() {
+        let lines = [
+            r#"{"type":"system","subtype":"init","session_id":"abc","tools":[]}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hel"},{"type":"tool_use","name":"Read","input":{"file_path":"src/a.c"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"..."}]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","session_id":"abc"}"#,
+            "not json",
+        ];
+        let events: Vec<Event> = lines.iter().flat_map(|l| parse_line(l)).collect();
+        assert_eq!(
+            events,
+            [
+                Event::Session("abc".into()),
+                Event::Break,
+                Event::Text("Hel".into()),
+                Event::Tool("Read src/a.c".into()),
+                Event::Done { error: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_errors_and_skips_subagents() {
+        let err = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#;
+        assert_eq!(parse_line(err), [Event::Done { error: Some("boom".into()) }]);
+        let max = r#"{"type":"result","subtype":"error_max_turns","is_error":false}"#;
+        assert_eq!(parse_line(max), [Event::Done { error: Some("error_max_turns".into()) }]);
+        let sub = r#"{"type":"stream_event","parent_tool_use_id":"t1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}}"#;
+        assert!(parse_line(sub).is_empty());
+    }
+}
