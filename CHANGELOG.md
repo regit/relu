@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-12
+
+### Added
+
+- `?` opens a window listing the keys available in the current context:
+  the focused pane, an active selection, a symbol peek or a file view. It
+  says what `e`, `a`, `q` and `Esc` would do right now. Any key closes it.
+
 ## [0.10.0] - 2026-12-12
 
 ### Added

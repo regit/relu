@@ -49,6 +49,8 @@ go back to plain green and red lines.
 
 ## Keys
 
+Press `?` at any time for the keys available in the current context.
+
 | Key | Action |
 | --- | --- |
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `g`/`G` | move or scroll in the focused pane |
@@ -67,6 +69,7 @@ go back to plain green and red lines.
 | `z` | zoom the focused pane |
 | `Esc` | drop the selection, else cancel the running request, else clear the highlight of the lines last asked about |
 | `q` | back to the commit list, then quit (`Q` quits at once) |
+| `?` | show the keys available here |
 
 ### Symbol lookup
 

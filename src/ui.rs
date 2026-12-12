@@ -14,6 +14,7 @@ use crate::markdown;
 use crate::text::{expand_tabs, wrap};
 use unicode_width::UnicodeWidthStr;
 
+mod help;
 mod lookup;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -32,6 +33,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_right(f, app, right);
     }
     lookup::draw(f, app, main);
+    if app.help_open {
+        help::draw(f, app, main);
+    }
     draw_bottom(f, app, bottom);
 }
 

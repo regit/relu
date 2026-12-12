@@ -14,6 +14,7 @@ use crate::prompt::{self, Scope};
 use crate::highlight::{Highlighter, Styled};
 use crate::session::Session;
 
+pub mod help;
 pub mod lookup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,8 @@ pub struct App {
     /// Symbol lookup screens shown over the panes.
     pub lookup: lookup::Lookup,
 
+    /// The `?` window is shown.
+    pub help_open: bool,
     pub focus: Focus,
     pub zoom: bool,
     pub status: String,
@@ -177,6 +180,7 @@ impl App {
             hunk_styles: HashMap::new(),
             light: false,
             lookup: lookup::Lookup::default(),
+            help_open: false,
             focus: Focus::Commits,
             zoom: false,
             status: String::new(),
@@ -485,6 +489,14 @@ impl App {
             return;
         }
         self.status.clear();
+        // Any key closes the help; it does nothing else.
+        if std::mem::take(&mut self.help_open) {
+            return;
+        }
+        if key.code == KeyCode::Char('?') {
+            self.help_open = true;
+            return;
+        }
         if self.on_lookup_key(key, ctrl) {
             return;
         }
@@ -640,7 +652,7 @@ impl App {
         if let Some(hints) = self.lookup_hints() {
             return hints;
         }
-        let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit";
+        let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
         match self.focus {
             Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
             Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  {common}"),
