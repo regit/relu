@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-12
+
+### Added
+
+- `(base: origin/main)` label on the commit where the history on screen
+  forked from a mainline branch that has since moved on (default branch of
+  each remote, branches named main or master, upstream of the checked-out
+  branch). The commits above it are the ones specific to the branch.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

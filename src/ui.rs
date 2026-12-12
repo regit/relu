@@ -81,6 +81,9 @@ fn label_spans(labels: &[RefLabel]) -> Vec<Span<'static>> {
             RefKind::Branch => (format!("[{}]", l.name), Style::new().fg(Color::Green)),
             RefKind::Tag => (format!("<{}>", l.name), Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
             RefKind::Remote => (format!("{{{}}}", l.name), Style::new().fg(Color::Magenta)),
+            RefKind::Base => {
+                (format!("(base: {})", l.name), Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD))
+            }
         };
         spans.push(Span::styled(text, style));
         spans.push(Span::raw(" "));

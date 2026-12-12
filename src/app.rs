@@ -113,7 +113,7 @@ pub struct App {
 impl App {
     pub fn new(repo: Repo, rev_args: Vec<String>, assistant: Box<dyn Assistant>) -> Result<Self> {
         let refs_fingerprint = repo.refs_fingerprint();
-        let labels = repo.ref_labels();
+        let labels = HashMap::new();
         let commits = repo.list_commits(&rev_args)?;
         if commits.is_empty() {
             bail!("no commits to show");
@@ -154,6 +154,7 @@ impl App {
             status: String::new(),
             quit: false,
         };
+        app.load_labels();
         app.load_selected();
         Ok(app)
     }
@@ -208,6 +209,15 @@ impl App {
 
     // ----- following a repository that is being committed to -----
 
+    /// Rebuild the branch and tag labels, including where the newest commit
+    /// on screen forked from the mainline.
+    fn load_labels(&mut self) {
+        self.labels = self.repo.ref_labels();
+        for (oid, label) in self.repo.base_labels(self.commits[0]) {
+            self.labels.entry(oid).or_default().push(label);
+        }
+    }
+
     /// Look for new commits, at most every `REFRESH_EVERY`. Returns true if
     /// the list changed.
     pub fn refresh(&mut self) -> bool {
@@ -227,7 +237,7 @@ impl App {
         }
         self.refs_fingerprint = fingerprint;
         // A ref moved: labels changed even if the list turns out the same.
-        self.labels = self.repo.ref_labels();
+        self.load_labels();
         let list = match self.repo.list_commits(&self.rev_args) {
             Ok(list) if !list.is_empty() => list,
             Ok(_) => return true,
@@ -243,6 +253,7 @@ impl App {
         let arrived: Vec<Oid> = list.iter().copied().filter(|o| !known.contains(o)).collect();
         let current = self.current_oid();
         self.commits = list;
+        self.load_labels();
         let present: HashSet<Oid> = self.commits.iter().copied().collect();
         self.fresh.retain(|o| present.contains(o));
         self.fresh.extend(&arrived);

@@ -34,6 +34,9 @@ keep their context for as long as relu runs.
 
 The commit list shows where branches and tags are: `[branch]` (bold for the
 checked-out one), `<tag>` and `{remote/branch}`.
+When the branch on screen was forked from a mainline branch that moved on
+since (so `origin/main` itself is not in its history), the fork commit is
+marked `(base: origin/main)`: the commits above it are the ones to review.
 
 relu watches the repository: when commits arrive (for example from a Claude
 Code session working in the same tree) the list updates in place and the new

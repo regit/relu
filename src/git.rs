@@ -39,6 +39,9 @@ pub enum RefKind {
     Branch,
     Tag,
     Remote,
+    /// Not a ref on this commit: the commit where the history on screen
+    /// forked from the named mainline branch.
+    Base,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -183,6 +186,48 @@ impl Repo {
         }
         labels.values_mut().for_each(|l| l.sort());
         labels
+    }
+
+    /// Where the history ending at `tip` forked from the mainline branches
+    /// it has diverged from: the default branch of each remote, branches
+    /// named main or master, and the upstream of the checked-out branch.
+    /// Returns one label per fork commit, naming the branches concerned.
+    pub fn base_labels(&self, tip: Oid) -> HashMap<Oid, RefLabel> {
+        let mut candidates = vec!["refs/heads/main".to_string(), "refs/heads/master".to_string()];
+        for remote in self.repo.remotes().iter().flat_map(|r| r.iter().flatten().flatten().map(str::to_string).collect::<Vec<_>>()) {
+            for branch in ["HEAD", "main", "master"] {
+                candidates.push(format!("refs/remotes/{remote}/{branch}"));
+            }
+        }
+        let upstream = self.repo.head().ok().filter(|h| h.is_branch()).and_then(|h| git2::Branch::wrap(h).upstream().ok());
+        candidates.extend(upstream.map(|u| String::from_utf8_lossy(u.get().name_bytes()).into_owned()));
+
+        let mut names: HashMap<Oid, Vec<String>> = HashMap::new();
+        for candidate in candidates {
+            // `origin/HEAD` is symbolic: name the branch it stands for.
+            let Some(r) = self.repo.find_reference(&candidate).ok().and_then(|r| r.resolve().ok()) else {
+                continue;
+            };
+            let Ok(commit) = r.peel_to_commit() else { continue };
+            let Ok(base) = self.repo.merge_base(tip, commit.id()) else { continue };
+            // A branch that did not move on is labelled on its own commit.
+            if base == commit.id() {
+                continue;
+            }
+            let full = String::from_utf8_lossy(r.name_bytes()).into_owned();
+            let name = full.strip_prefix("refs/remotes/").or(full.strip_prefix("refs/heads/")).unwrap_or(&full).to_string();
+            let list = names.entry(base).or_default();
+            if !list.contains(&name) {
+                list.push(name);
+            }
+        }
+        names
+            .into_iter()
+            .map(|(oid, mut list)| {
+                list.sort();
+                (oid, RefLabel { kind: RefKind::Base, name: list.join(", ") })
+            })
+            .collect()
     }
 
     /// List commits by delegating to `git rev-list`, so every revision syntax
@@ -414,6 +459,28 @@ pub(crate) mod tests {
         let labels = repo.ref_labels();
         assert_eq!(labels[&first][0], RefLabel { kind: RefKind::Head, name: "HEAD".into() });
         assert_eq!(labels[&second][0].kind, RefKind::Branch);
+    }
+
+    #[test]
+    fn fork_point_of_a_diverged_mainline_is_labelled() {
+        let (dir, repo, second) = sample();
+        let first = repo.list_commits(&[]).unwrap()[1];
+        assert!(repo.base_labels(second).is_empty());
+
+        // origin/main moved on from the first commit, on its own.
+        let git = Repository::open(dir.path()).unwrap();
+        let sig = Signature::new("Ada", "ada@example.org", &Time::new(1_700_000_000, 0)).unwrap();
+        let parent = git.find_commit(first).unwrap();
+        let upstream = git.commit(None, &sig, &sig, "upstream work", &parent.tree().unwrap(), &[&parent]).unwrap();
+        git.reference("refs/remotes/origin/main", upstream, false, "").unwrap();
+        git.remote("origin", "https://example.org/x.git").unwrap();
+
+        let labels = repo.base_labels(second);
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[&first], RefLabel { kind: RefKind::Base, name: "origin/main".into() });
+
+        // Once it is part of the history on screen, the ordinary label is enough.
+        assert!(repo.base_labels(upstream).values().all(|l| !l.name.contains("origin/main")));
     }
 
     #[test]
