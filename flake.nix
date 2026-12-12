@@ -17,7 +17,7 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        ai-reviewer = pkgs.rustPlatform.buildRustPackage {
+        relu = pkgs.rustPlatform.buildRustPackage {
           pname = cargoToml.package.name;
           version = cargoToml.package.version;
           src = self;
@@ -38,25 +38,25 @@
           # deliberately taken from the user's PATH (it is unfree and carries
           # the user's own login).
           postInstall = ''
-            wrapProgram $out/bin/ai-reviewer \
+            wrapProgram $out/bin/relu \
               --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
           '';
 
           meta = {
             description = "tig-like terminal git history reviewer with Claude built in";
-            mainProgram = "ai-reviewer";
+            mainProgram = "relu";
           };
         };
-        default = ai-reviewer;
+        default = relu;
       });
 
       overlays.default = final: prev: {
-        ai-reviewer = self.packages.${final.stdenv.hostPlatform.system}.ai-reviewer;
+        relu = self.packages.${final.stdenv.hostPlatform.system}.relu;
       };
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.ai-reviewer ];
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.relu ];
           packages = [
             pkgs.cargo
             pkgs.rustc
