@@ -16,7 +16,6 @@ pub struct Repo {
 pub struct CommitInfo {
     pub short: String,
     pub summary: String,
-    pub author: String,
     pub date: String,
 }
 
@@ -24,7 +23,6 @@ pub struct CommitInfo {
 pub struct CommitDetail {
     pub sha: String,
     pub short: String,
-    pub summary: String,
     /// `Name <email>`
     pub author: String,
     pub date: String,
@@ -146,7 +144,6 @@ impl Repo {
         Ok(CommitInfo {
             short: short(oid),
             summary: c.summary().ok().flatten().unwrap_or("").to_string(),
-            author: c.author().name().unwrap_or("").to_string(),
             date: format_time(t.seconds(), t.offset_minutes())[..10].to_string(),
         })
     }
@@ -158,7 +155,6 @@ impl Repo {
         Ok(CommitDetail {
             sha: oid.to_string(),
             short: short(oid),
-            summary: c.summary().ok().flatten().unwrap_or("").to_string(),
             author: format!("{} <{}>", a.name().unwrap_or(""), a.email().unwrap_or("")),
             date: format_time(t.seconds(), t.offset_minutes()),
             message: c.message().unwrap_or("").trim_end().to_string(),
@@ -335,7 +331,6 @@ pub(crate) mod tests {
     fn detail_has_message_author_and_date() {
         let (_dir, repo, second) = sample();
         let d = repo.detail(second).unwrap();
-        assert_eq!(d.summary, "second: change b");
         assert_eq!(d.message, "second: change b\n\nBody text.");
         assert_eq!(d.author, "Ada <ada@example.org>");
         assert_eq!(d.date, "2023-11-14 23:13 +0100");

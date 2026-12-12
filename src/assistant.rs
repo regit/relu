@@ -56,6 +56,8 @@ pub trait Assistant {
 /// Tools Claude may use without asking: reading only.
 const ALLOWED_TOOLS: &str = "Read,Grep,Glob,Bash(git show:*),Bash(git log:*),\
 Bash(git blame:*),Bash(git diff:*),Bash(git grep:*),Bash(git ls-files:*)";
+/// The only built-in tools made available at all.
+const AVAILABLE_TOOLS: &str = "Read,Grep,Glob,Bash";
 const DENIED_TOOLS: &str = "Edit,Write,NotebookEdit";
 
 pub struct ClaudeCli {
@@ -68,6 +70,7 @@ impl Assistant for ClaudeCli {
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(&request.cwd)
             .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+            .args(["--tools", AVAILABLE_TOOLS])
             .args(["--allowedTools", ALLOWED_TOOLS])
             .args(["--disallowedTools", DENIED_TOOLS])
             .arg("--strict-mcp-config")
@@ -107,9 +110,8 @@ impl Assistant for ClaudeCli {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 for event in parse_line(&line) {
                     done |= matches!(event, Event::Done { .. });
-                    if tx.send(event).is_err() {
-                        return;
-                    }
+                    // Keep draining after a cancel so the child gets reaped below.
+                    let _ = tx.send(event);
                 }
             }
             let status = waiter.lock().unwrap().wait();

@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-12
+
+### Added
+
+- Claude pane (`c`): `e` explains the commit on screen, `a` asks a free
+  question about it. Answers stream in; `Esc` cancels.
+- One conversation per commit, so follow-up questions keep their context.
+- Claude runs through the `claude` CLI inside the reviewed repository with
+  read-only tools, so it can read the code around a change.
+- `--model` and `--claude` options.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

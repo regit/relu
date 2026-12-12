@@ -7,16 +7,20 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::app::{App, Focus};
+use crate::session::Session;
 use crate::git::LineKind;
 use crate::text::{expand_tabs, wrap};
+use unicode_width::UnicodeWidthStr;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let [main, bottom] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
     if app.zoom {
         draw_pane(f, app, app.focus, main);
     } else {
+        // Wide enough for a 72-column commit message when the terminal allows it.
+        let left_width = (main.width * 2 / 5).min(76);
         let [left, right] =
-            Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)]).areas(main);
+            Layout::horizontal([Constraint::Length(left_width), Constraint::Min(1)]).areas(main);
         let [commits, message] =
             Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(left);
         draw_pane(f, app, Focus::Commits, commits);
@@ -27,7 +31,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
-    draw_pane(f, app, Focus::Diff, area);
+    if !app.chat_visible {
+        return draw_pane(f, app, Focus::Diff, area);
+    }
+    let [diff, chat] =
+        Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
+    draw_pane(f, app, Focus::Diff, diff);
+    draw_pane(f, app, Focus::Chat, chat);
 }
 
 fn draw_pane(f: &mut Frame, app: &mut App, pane: Focus, area: Rect) {
@@ -35,6 +45,7 @@ fn draw_pane(f: &mut Frame, app: &mut App, pane: Focus, area: Rect) {
         Focus::Commits => draw_commits(f, app, area),
         Focus::Message => draw_message(f, app, area),
         Focus::Diff => draw_diff(f, app, area),
+        Focus::Chat => draw_chat(f, app, area),
     }
 }
 
@@ -166,7 +177,75 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// The conversation as display lines, wrapped to `width`.
+fn chat_lines(session: Option<&Session>, width: usize) -> Vec<Line<'static>> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let Some(session) = session.filter(|s| !s.turns.is_empty()) else {
+        return wrap("No conversation about this commit yet. Press e to have it explained, or a to ask a question.", width)
+            .into_iter()
+            .map(|l| Line::styled(l, dim))
+            .collect();
+    };
+    let mut lines = Vec::new();
+    for turn in &session.turns {
+        let question = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        for (i, l) in wrap(&turn.question, width.saturating_sub(2)).into_iter().enumerate() {
+            let prefix = if i == 0 { "> " } else { "  " };
+            lines.push(Line::styled(format!("{prefix}{l}"), question));
+        }
+        if !turn.answer.is_empty() {
+            let mut in_code = false;
+            for l in wrap(turn.answer.trim_end(), width) {
+                let fence = l.trim_start().starts_with("```");
+                let style = if in_code || fence { Style::new().fg(Color::Green) } else { Style::new() };
+                in_code ^= fence;
+                lines.push(Line::styled(l, style));
+            }
+        }
+        if !turn.done {
+            let what = turn.activity.as_deref().unwrap_or("thinking");
+            lines.push(Line::styled(format!("... {what}"), dim.add_modifier(Modifier::ITALIC)));
+        }
+        if let Some(error) = &turn.error {
+            for l in wrap(error, width) {
+                lines.push(Line::styled(l, Style::new().fg(Color::Red)));
+            }
+        }
+        lines.push(Line::raw(""));
+    }
+    lines.pop();
+    lines
+}
+
+fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
+    let answering = app.session().is_some_and(|s| s.turns.last().is_some_and(|t| !t.done));
+    let title = if answering { " Claude (answering, Esc to cancel) " } else { " Claude " };
+    let block = block(title.into(), app.focus == Focus::Chat);
+    let inner = block.inner(area);
+    let lines = chat_lines(app.session(), inner.width as usize);
+    app.chat_view.height = inner.height as usize;
+    app.chat_view.total = lines.len();
+    if app.chat_follow {
+        app.chat_view.top = app.chat_view.max_top();
+    }
+    app.chat_view.by(0);
+    let visible: Vec<Line> = lines.into_iter().skip(app.chat_view.top).take(inner.height as usize).collect();
+    f.render_widget(Paragraph::new(visible).block(block), area);
+}
+
 fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
+    if let Some(input) = &app.input {
+        let prompt = format!("ask about {}> ", app.scope_label(input.scope));
+        // Show the end of a question longer than the line.
+        let room = (area.width as usize).saturating_sub(prompt.width() + 1);
+        let chars: Vec<char> = input.text.chars().collect();
+        let tail: String = chars[chars.len().saturating_sub(room)..].iter().collect();
+        let x = area.x + (prompt.width() + tail.width()) as u16;
+        let line = Line::from(vec![Span::styled(prompt, Style::new().fg(Color::Cyan)), Span::raw(tail)]);
+        f.render_widget(Paragraph::new(line), area);
+        f.set_cursor_position((x.min(area.right().saturating_sub(1)), area.y));
+        return;
+    }
     let line = if app.status.is_empty() {
         Line::styled(app.hints(), Style::new().fg(Color::DarkGray))
     } else {
