@@ -1,0 +1,71 @@
+{
+  description = "tig-like terminal git history reviewer with Claude built in";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+    in
+    {
+      packages = forAllSystems (pkgs: rec {
+        ai-reviewer = pkgs.rustPlatform.buildRustPackage {
+          pname = cargoToml.package.name;
+          version = cargoToml.package.version;
+          src = self;
+          cargoLock.lockFile = ./Cargo.lock;
+
+          nativeBuildInputs = [
+            pkgs.pkg-config
+            pkgs.makeWrapper
+          ];
+          buildInputs = [
+            pkgs.libgit2
+            pkgs.zlib
+          ];
+          # Tests create throw-away repositories and call git.
+          nativeCheckInputs = [ pkgs.git ];
+
+          # git is needed at run time to list revisions. The `claude` CLI is
+          # deliberately taken from the user's PATH (it is unfree and carries
+          # the user's own login).
+          postInstall = ''
+            wrapProgram $out/bin/ai-reviewer \
+              --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+          '';
+
+          meta = {
+            description = "tig-like terminal git history reviewer with Claude built in";
+            mainProgram = "ai-reviewer";
+          };
+        };
+        default = ai-reviewer;
+      });
+
+      overlays.default = final: prev: {
+        ai-reviewer = self.packages.${final.stdenv.hostPlatform.system}.ai-reviewer;
+      };
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.ai-reviewer ];
+          packages = [
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.clippy
+            pkgs.rustfmt
+            pkgs.rust-analyzer
+            pkgs.git
+          ];
+        };
+      });
+    };
+}
