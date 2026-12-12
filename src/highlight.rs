@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Syntax highlighting of diff hunks and of code quoted in answers.
 
 use std::path::Path;

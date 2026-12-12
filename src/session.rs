@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The conversation attached to one commit.
 
 use crate::assistant::Event;

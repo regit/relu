@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The keys that do something right now, for the `?` help window.
 
 use super::lookup::Screen;

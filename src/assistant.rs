@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The assistant backend: ask a question, get a stream of events back.
 //!
 //! The only implementation drives the `claude` CLI in headless mode from the

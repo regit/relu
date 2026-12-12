@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Application state and key handling. No drawing code lives here.
 
 use std::collections::{HashMap, HashSet};

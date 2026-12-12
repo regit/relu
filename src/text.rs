@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Small text helpers shared by the panes: tab expansion and word wrapping.
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};

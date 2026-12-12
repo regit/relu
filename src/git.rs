@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Read-only access to the repository under review: commit list, commit
 //! details and a flat, line-addressable diff model.
 

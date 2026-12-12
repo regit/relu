@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Finding identifiers in a line of code, and their definitions by text
 //! search. This is the zero-setup fallback for when no language server
 //! answers; it works on any commit since it greps the commit's own tree.

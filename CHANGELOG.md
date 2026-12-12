@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.1] - 2026-12-12
+
+### Changed
+
+- relu is now licensed under the GNU General Public License, version 3 or
+  (at your option) any later version.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added

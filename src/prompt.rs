@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Builds what is sent to the assistant.
 
 use crate::git::{CommitDetail, CommitDiff, LineKind};

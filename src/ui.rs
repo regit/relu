@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Drawing. Reads the application state and writes back viewport sizes.
 
 use ratatui::Frame;

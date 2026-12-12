@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 {
   description = "tig-like terminal git history reviewer with Claude built in";
 
@@ -44,6 +45,7 @@
 
           meta = {
             description = "tig-like terminal git history reviewer with Claude built in";
+            license = pkgs.lib.licenses.gpl3Plus;
             mainProgram = "relu";
           };
         };

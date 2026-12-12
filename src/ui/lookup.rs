@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Drawing of the symbol lookup screens, over the panes.
 
 use ratatui::Frame;
