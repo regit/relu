@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-12
+
+### Added
+
+- Symbol lookup asks a language server when one fits the file: clangd for
+  C and C++, rust-analyzer for Rust. The peek window then shows the
+  documentation of the symbol (signature, types, doc comment) above its
+  definition. Servers are started on first use and are given the file as
+  it is in the commit under review, so positions match the diff.
+- The text search result is shown at once and replaced when the server
+  answers; it is kept when the server only knows a declaration.
+- `--no-lsp` to rely on the text search only.
+
+### Fixed
+
+- No `(base: …)` label on the newest commit when a path-limited list ends
+  on a commit that the mainline already contains.
+
 ## [0.9.0] - 2026-12-12
 
 ### Added

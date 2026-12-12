@@ -10,6 +10,7 @@ use ratatui::text::Line;
 use super::{App, Focus, Scroll, motion};
 use crate::git::LineKind;
 use crate::highlight::Styled;
+use crate::lsp::{Answer, Document, Lsp, Query, Server};
 use crate::markdown;
 use crate::prompt::Scope;
 use crate::symbols::{self, Definition};
@@ -50,6 +51,10 @@ pub struct Peek {
     pub view: Scroll,
     /// The content as drawn last time, with the width it was drawn for.
     pub rendered: Option<(usize, Vec<Line<'static>>)>,
+    /// Where the symbol was seen.
+    at: Option<Place>,
+    /// The language server query whose answer belongs here.
+    job: Option<u64>,
 }
 
 /// A file opened at a definition.
@@ -77,6 +82,9 @@ pub struct Lookup {
     /// Identifiers to choose from, when a line has several.
     pub picker: Option<Vec<Candidate>>,
     pub stack: Vec<Screen>,
+    /// None when language servers are turned off.
+    lsp: Option<Lsp>,
+    jobs: u64,
 }
 
 /// Files longer than this are shown without syntax colours.
@@ -214,11 +222,32 @@ impl App {
         }
     }
 
-    /// Open a peek on a symbol.
+    /// Let language servers answer lookups. They are started on first use.
+    pub fn enable_lsp(&mut self) {
+        self.lookup.lsp = Some(Lsp::new(self.repo.workdir()));
+    }
+
+    /// True while a language server owes an answer to a peek on screen.
+    pub fn lookup_pending(&self) -> bool {
+        self.lookup.stack.iter().any(|s| matches!(s, Screen::Peek(p) if p.pending.is_some()))
+    }
+
+    /// The file whose language tells which server to ask about a symbol
+    /// that was not seen at a position: the file being looked at.
+    fn context_path(&self) -> Option<String> {
+        let viewed = self.lookup.stack.iter().rev().find_map(|s| match s {
+            Screen::File(file) => Some(file.path.clone()),
+            Screen::Peek(_) => None,
+        });
+        viewed.or_else(|| Some(self.diff.files.get(self.diff.lines.get(self.cursor)?.file)?.path.clone()))
+    }
+
+    /// Open a peek on a symbol: what the text search finds is shown at once,
+    /// and replaced by the answer of the language server when it comes.
     fn look_up(&mut self, candidate: Candidate) {
         let defs = symbols::search(&self.repo, self.current_oid(), &candidate.name);
-        self.lookup.stack.push(Screen::Peek(Peek {
-            symbol: candidate.name,
+        let mut peek = Peek {
+            symbol: candidate.name.clone(),
             source: "text search".into(),
             hover: None,
             defs,
@@ -226,7 +255,106 @@ impl App {
             pending: None,
             view: Scroll::default(),
             rendered: None,
-        }));
+            at: candidate.at.clone(),
+            job: None,
+        };
+        let path = candidate.at.as_ref().map(|p| p.path.clone()).or_else(|| self.context_path());
+        if let Some(server) = path.as_deref().and_then(Server::for_path)
+            && self.lookup.lsp.is_some()
+        {
+            // The server gets the file as it is in the commit, so that the
+            // position means the same thing to it as on screen.
+            let at = candidate.at.as_ref().and_then(|p| {
+                let text = self.read_file(&p.path, p.rev)?;
+                Some(Document { path: self.repo.workdir().join(&p.path), text, line: p.line, col: p.col })
+            });
+            self.lookup.jobs += 1;
+            let id = self.lookup.jobs;
+            if let Some(lsp) = &mut self.lookup.lsp {
+                lsp.ask(server, Query { id, name: candidate.name, at });
+            }
+            peek.job = Some(id);
+            peek.pending = Some(format!("asking {}", server.name()));
+        }
+        self.lookup.stack.push(Screen::Peek(peek));
+    }
+
+    /// Take in what language servers answered. Returns true if a peek changed.
+    pub fn poll_lookup(&mut self) -> bool {
+        let answers: Vec<Answer> = match &self.lookup.lsp {
+            Some(lsp) => lsp.answers.try_iter().collect(),
+            None => return false,
+        };
+        let mut changed = false;
+        for answer in answers {
+            changed |= self.apply_answer(answer);
+        }
+        changed
+    }
+
+    fn apply_answer(&mut self, answer: Answer) -> bool {
+        let position = self.lookup.stack.iter().position(|s| matches!(s, Screen::Peek(p) if p.job == Some(answer.id)));
+        let Some(position) = position else {
+            return false;
+        };
+        let server = answer.server.name();
+        // Definitions are read before the peek is borrowed for update.
+        let at = match &self.lookup.stack[position] {
+            Screen::Peek(peek) => peek.at.clone(),
+            Screen::File(_) => None,
+        };
+        let workdir = self.repo.workdir().to_path_buf();
+        let defs: Vec<Definition> = answer
+            .locations
+            .iter()
+            .filter_map(|l| {
+                let path = l.path.strip_prefix(&workdir).unwrap_or(&l.path).to_string_lossy().into_owned();
+                // In the document of the query, lines are those of the commit;
+                // anywhere else the server read the file on disk.
+                let rev = at.as_ref().filter(|_| l.in_document).and_then(|p| p.rev);
+                let content = self.read_file(&path, rev)?;
+                Some(Definition::at(path, rev, l.line, &content))
+            })
+            .collect();
+        let Screen::Peek(peek) = &mut self.lookup.stack[position] else {
+            return false;
+        };
+        peek.rendered = None;
+        if let Some(progress) = answer.progress {
+            peek.pending = Some(progress);
+            return true;
+        }
+        peek.pending = None;
+        peek.job = None;
+        match answer.error {
+            Some(error) => peek.source = format!("text search; {server}: {error}"),
+            None if answer.hover.is_none() && defs.is_empty() => {
+                peek.source = format!("text search; {server} knows nothing about it");
+            }
+            None => {
+                peek.source = server.into();
+                peek.hover = answer.hover;
+                if defs.iter().any(|d| !d.declaration) {
+                    peek.defs = defs;
+                } else if !defs.is_empty() {
+                    // The server only knows declarations (typically a C
+                    // prototype, when it has no index of the other files):
+                    // keep what the text search found, definitions first.
+                    let found = std::mem::replace(&mut peek.defs, defs);
+                    for def in found {
+                        if !peek.defs.iter().any(|d| d.path == def.path && d.line == def.line) {
+                            peek.defs.push(def);
+                        }
+                    }
+                    peek.defs.sort_by_key(|d| d.declaration);
+                    if peek.defs.iter().any(|d| !d.declaration) {
+                        peek.source = format!("{server} and text search");
+                    }
+                }
+                peek.chosen = 0;
+            }
+        }
+        true
     }
 
     fn read_file(&self, path: &str, rev: Option<Oid>) -> Option<String> {

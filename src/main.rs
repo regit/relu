@@ -2,6 +2,7 @@ mod app;
 mod assistant;
 mod git;
 mod highlight;
+mod lsp;
 mod markdown;
 mod prompt;
 mod session;
@@ -50,6 +51,10 @@ struct Cli {
     #[arg(long)]
     no_highlight: bool,
 
+    /// Do not use language servers (clangd, rust-analyzer) for symbol lookup
+    #[arg(long)]
+    no_lsp: bool,
+
     /// Use background colours suited to a light terminal
     #[arg(long)]
     light: bool,
@@ -69,6 +74,9 @@ fn main() -> Result<()> {
         app.highlighter = None;
     }
     app.light = cli.light;
+    if !cli.no_lsp {
+        app.enable_lsp();
+    }
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);
@@ -80,7 +88,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell:
     while !app.quit {
         terminal.draw(|f| ui::draw(f, app))?;
         // Wake up often while an answer is streaming in.
-        let mut wait = Duration::from_millis(if app.busy() || app.flashing() { 40 } else { 250 });
+        let mut wait = Duration::from_millis(if app.busy() || app.flashing() || app.lookup_pending() { 40 } else { 250 });
         // Handle every queued key before redrawing, so held keys stay responsive.
         while event::poll(wait)? {
             if let Event::Key(key) = event::read()?
@@ -91,6 +99,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell:
             wait = Duration::ZERO;
         }
         app.poll_assistant();
+        app.poll_lookup();
         if !no_refresh {
             app.refresh();
         }

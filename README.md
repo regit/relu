@@ -74,6 +74,22 @@ go back to plain green and red lines.
 (a single identifier is looked up at once). The peek window that opens shows
 the definition and the comment above it.
 
+Where the definition comes from:
+
+- A text search in the tree of the commit on screen answers at once. It
+  needs no setup and recognises C, Rust and Python definitions.
+- If `clangd` (C, C++) or `rust-analyzer` (Rust) is installed, it is started
+  on first use and its answer replaces the text search: documentation with
+  signature and types, and the exact definition. The first answer can take
+  a while as the server loads the project; the peek shows what it is waiting
+  for. Pass `--no-lsp` to turn this off.
+- The server is given the file as it is in the commit under review. Other
+  files are read by the server from the working tree, so for old commits
+  their definitions are marked `working tree` and may have moved since.
+- clangd works best with a `compile_commands.json` in the repository;
+  without one it often knows only the declaration in a header, and the text
+  search then supplies the definition.
+
 | Key | In the peek window |
 | --- | --- |
 | `j`/`k` | scroll |

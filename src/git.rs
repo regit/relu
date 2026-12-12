@@ -210,8 +210,9 @@ impl Repo {
             };
             let Ok(commit) = r.peel_to_commit() else { continue };
             let Ok(base) = self.repo.merge_base(tip, commit.id()) else { continue };
-            // A branch that did not move on is labelled on its own commit.
-            if base == commit.id() {
+            // A branch that did not move on is labelled on its own commit,
+            // and one that contains the whole history on screen says nothing.
+            if base == commit.id() || base == tip {
                 continue;
             }
             let full = String::from_utf8_lossy(r.name_bytes()).into_owned();
