@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.1] - 2026-12-12
+
+### Fixed
+
+- The lines a question was about (selection or hunk) stay highlighted in the
+  diff after asking, so the answer can be read against them. `Esc`, a new
+  selection or another commit clears the highlight.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

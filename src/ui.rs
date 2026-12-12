@@ -262,7 +262,7 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
                 _ => {}
             }
         }
-        if selection.is_some_and(|(a, b)| (a..=b).contains(&idx)) {
+        if [selection, app.asked].iter().flatten().any(|(a, b)| (*a..=*b).contains(&idx)) {
             base = base.bg(tints.selected);
         }
         if focused && idx == app.cursor {

@@ -44,6 +44,10 @@ pub struct Running {
 }
 
 impl Running {
+    pub fn new(events: Receiver<Event>, cancel: impl Fn() + Send + 'static) -> Self {
+        Self { events, cancel: Box::new(cancel) }
+    }
+
     pub fn cancel(&self) {
         (self.cancel)();
     }
@@ -125,10 +129,9 @@ impl Assistant for ClaudeCli {
             }
         });
 
-        let cancel = Box::new(move || {
+        Ok(Running::new(events, move || {
             let _ = child.lock().map(|mut c: std::sync::MutexGuard<Child>| c.kill());
-        });
-        Ok(Running { events, cancel })
+        }))
     }
 }
 

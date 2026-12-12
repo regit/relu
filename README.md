@@ -64,7 +64,7 @@ go back to plain green and red lines.
 | `a` | ask a question: about the selected lines, or else about the commit |
 | `c` | show / hide the Claude pane |
 | `z` | zoom the focused pane |
-| `Esc` | drop the selection, or cancel the running request |
+| `Esc` | drop the selection, else cancel the running request, else clear the highlight of the lines last asked about |
 | `q` | back to the commit list, then quit (`Q` quits at once) |
 
 ## Build

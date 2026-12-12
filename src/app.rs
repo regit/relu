@@ -81,6 +81,9 @@ pub struct App {
     pub diff_x: usize,
     /// Where a line selection started (`v`); it extends to the cursor.
     anchor: Option<usize>,
+    /// Lines the last question was about; they stay highlighted so the
+    /// answer can be read against them.
+    pub asked: Option<(usize, usize)>,
     pub message_view: Scroll,
 
     assistant: Box<dyn Assistant>,
@@ -137,6 +140,7 @@ impl App {
             diff_view: Scroll::default(),
             diff_x: 0,
             anchor: None,
+            asked: None,
             message_view: Scroll::default(),
             assistant,
             sessions: HashMap::new(),
@@ -201,6 +205,7 @@ impl App {
         self.diff_view.top = 0;
         self.diff_x = 0;
         self.anchor = None;
+        self.asked = None;
         self.hunk_styles.clear();
         self.message_view.top = 0;
         self.chat_view.top = 0;
@@ -346,6 +351,10 @@ impl App {
         match self.assistant.ask(request) {
             Ok(running) => {
                 session.start_turn(label);
+                self.asked = match scope {
+                    Scope::Lines(start, end) => Some((start, end)),
+                    Scope::Commit => None,
+                };
                 self.running = Some((oid, running));
                 self.chat_visible = true;
                 self.chat_follow = true;
@@ -548,6 +557,8 @@ impl App {
             // Selection dropped; nothing else to do.
         } else if self.running.is_some() {
             self.cancel_request();
+        } else if self.asked.take().is_some() {
+            // Highlight of the lines last asked about dropped.
         } else {
             self.zoom = false;
         }
@@ -593,7 +604,10 @@ impl App {
                 let t = self.file_starts().rev().find(|s| *s < cur);
                 self.jump(t, "files");
             }
-            KeyCode::Char('v') => self.anchor = if self.anchor.is_some() { None } else { Some(cur) },
+            KeyCode::Char('v') => {
+                self.anchor = if self.anchor.is_some() { None } else { Some(cur) };
+                self.asked = None;
+            }
             KeyCode::Char('l') | KeyCode::Right => self.diff_x += 8,
             KeyCode::Char('h') | KeyCode::Left => self.diff_x = self.diff_x.saturating_sub(8),
             _ => {}
@@ -630,13 +644,15 @@ mod tests {
         }
     }
 
-    /// Records the prompts it is asked instead of answering.
+    /// Records the prompts it is asked and answers nothing.
     struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
 
     impl Assistant for Recorder {
         fn ask(&self, request: Request) -> Result<Running> {
             self.0.borrow_mut().push(request.prompt);
-            bail!("recorded")
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Event::Done { error: None }).unwrap();
+            Ok(Running::new(rx, || {}))
         }
     }
 
@@ -647,23 +663,31 @@ mod tests {
         let mut app = App::new(repo, Vec::new(), Box::new(Recorder(asked.clone()))).unwrap();
         let hunk = app.diff.files[0].hunks[0].start;
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        // Press a key and let the (empty) answer complete.
+        let press = |app: &mut App, c| {
+            app.on_key(key(c));
+            app.poll_assistant();
+        };
 
         // In the commit list: the commit, wherever the diff cursor is.
         app.cursor = hunk + 2;
-        app.on_key(key('e'));
+        press(&mut app, 'e');
         // In the diff, inside a hunk: that hunk.
         app.focus = Focus::Diff;
-        app.on_key(key('e'));
+        press(&mut app, 'e');
         // With a selection: those lines only.
-        app.on_key(key('v'));
-        app.on_key(key('j'));
-        app.on_key(key('e'));
+        press(&mut app, 'v');
+        press(&mut app, 'j');
+        press(&mut app, 'e');
+        // The selection is over but its lines stay highlighted.
+        assert_eq!((app.selection(), app.asked), (None, Some((hunk + 2, hunk + 3))));
         // On a file header there is no hunk: the commit. E: always the commit.
         app.cursor = 0;
-        app.on_key(key('e'));
+        press(&mut app, 'e');
         app.cursor = hunk + 2;
-        app.on_key(key('E'));
+        press(&mut app, 'E');
 
+        assert_eq!(app.asked, None, "a question about the commit highlights nothing");
         let asked = asked.borrow();
         assert_eq!(asked.len(), 5);
         assert!(asked[0].ends_with(&format!("{EXPLAIN_COMMIT}\n")));
