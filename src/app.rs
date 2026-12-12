@@ -49,6 +49,7 @@ const REFRESH_EVERY: Duration = Duration::from_secs(2);
 const FLASH_FOR: Duration = Duration::from_millis(1500);
 const EXPLAIN_COMMIT: &str = "Explain this commit: what it changes, why, and what a reviewer should check.";
 const EXPLAIN_HUNK: &str = "Explain this hunk: what it does and why the commit needs it.";
+const EXPLAIN_LINES: &str = "Explain these lines: what they do and why the commit needs them.";
 
 pub struct App {
     pub repo: Repo,
@@ -384,15 +385,23 @@ impl App {
         self.anchor = None;
     }
 
-    /// Ask for an explanation of the hunk under the cursor.
-    fn explain_hunk(&mut self) {
+    /// Explain the most specific thing at hand: the selected lines, else the
+    /// hunk under the cursor when in the diff pane, else the whole commit.
+    fn explain(&mut self) {
         let hunk = self.diff.lines.get(self.cursor).and_then(|l| Some(&self.diff.files[l.file].hunks[l.hunk?]));
-        let Some((start, end)) = hunk.map(|h| (h.start, h.end - 1)) else {
-            self.status = "no hunk under the cursor".into();
-            return;
+        let hunk = hunk.filter(|_| self.focus == Focus::Diff).map(|h| (h.start, h.end - 1));
+        let (range, what, question) = match (self.selection(), hunk) {
+            (Some(range), _) => (range, "these lines", EXPLAIN_LINES),
+            (None, Some(range)) => (range, "this hunk", EXPLAIN_HUNK),
+            (None, None) => return self.explain_commit(),
         };
-        let label = format!("[{}] Explain this hunk", prompt::describe_lines(&self.diff, start, end));
-        self.ask(Scope::Lines(start, end), label, EXPLAIN_HUNK);
+        let label = format!("[{}] Explain {what}", prompt::describe_lines(&self.diff, range.0, range.1));
+        self.ask(Scope::Lines(range.0, range.1), label, question);
+        self.anchor = None;
+    }
+
+    fn explain_commit(&mut self) {
+        self.ask(Scope::Commit, "Explain this commit".into(), EXPLAIN_COMMIT);
     }
 
     // ----- keys -----
@@ -490,7 +499,8 @@ impl App {
                     self.focus = Focus::Diff;
                 }
             }
-            KeyCode::Char('e') => self.ask(Scope::Commit, "Explain this commit".into(), EXPLAIN_COMMIT),
+            KeyCode::Char('e') => self.explain(),
+            KeyCode::Char('E') => self.explain_commit(),
             KeyCode::Char('a') => self.open_input(),
             KeyCode::Esc => self.on_escape(),
             _ => return false,
@@ -549,7 +559,6 @@ impl App {
                 self.jump(t, "files");
             }
             KeyCode::Char('v') => self.anchor = if self.anchor.is_some() { None } else { Some(cur) },
-            KeyCode::Char('E') => self.explain_hunk(),
             KeyCode::Char('l') | KeyCode::Right => self.diff_x += 8,
             KeyCode::Char('h') | KeyCode::Left => self.diff_x = self.diff_x.saturating_sub(8),
             _ => {}
@@ -563,12 +572,12 @@ impl App {
 
     /// One-line key reminder for the bottom bar.
     pub fn hints(&self) -> String {
-        let common = "e explain  a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit";
+        let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit";
         match self.focus {
-            Focus::Diff if self.anchor.is_some() => "j/k extend selection  a ask about it  Esc drop selection".into(),
-            Focus::Diff => format!("v select  E explain hunk  [/] hunk  {{/}} file  {common}"),
-            Focus::Commits => format!("j/k move  Enter diff  {common}"),
-            _ => format!("j/k scroll  {common}"),
+            Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
+            Focus::Diff => format!("e explain hunk  E explain commit  v select  [/] hunk  {{/}} file  {common}"),
+            Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
+            _ => format!("j/k scroll  e explain  {common}"),
         }
     }
 }
@@ -584,6 +593,50 @@ mod tests {
         fn ask(&self, _: Request) -> Result<Running> {
             bail!("no assistant in tests")
         }
+    }
+
+    /// Records the prompts it is asked instead of answering.
+    struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl Assistant for Recorder {
+        fn ask(&self, request: Request) -> Result<Running> {
+            self.0.borrow_mut().push(request.prompt);
+            bail!("recorded")
+        }
+    }
+
+    #[test]
+    fn explain_targets_selection_then_hunk_then_commit() {
+        let (_dir, repo, _) = sample();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut app = App::new(repo, Vec::new(), Box::new(Recorder(asked.clone()))).unwrap();
+        let hunk = app.diff.files[0].hunks[0].start;
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+
+        // In the commit list: the commit, wherever the diff cursor is.
+        app.cursor = hunk + 2;
+        app.on_key(key('e'));
+        // In the diff, inside a hunk: that hunk.
+        app.focus = Focus::Diff;
+        app.on_key(key('e'));
+        // With a selection: those lines only.
+        app.on_key(key('v'));
+        app.on_key(key('j'));
+        app.on_key(key('e'));
+        // On a file header there is no hunk: the commit. E: always the commit.
+        app.cursor = 0;
+        app.on_key(key('e'));
+        app.cursor = hunk + 2;
+        app.on_key(key('E'));
+
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 5);
+        assert!(asked[0].ends_with(&format!("{EXPLAIN_COMMIT}\n")));
+        assert!(asked[1].ends_with(&format!("{EXPLAIN_HUNK}\n")) && asked[1].contains("(a.c:1-4)"));
+        assert!(asked[2].ends_with(&format!("{EXPLAIN_LINES}\n")));
+        assert!(asked[2].contains("```diff\n@@ -1,3 +1,4 @@\n-int b;\n+long b;\n```"));
+        assert!(asked[3].ends_with(&format!("{EXPLAIN_COMMIT}\n")));
+        assert!(asked[4].ends_with(&format!("{EXPLAIN_COMMIT}\n")));
     }
 
     #[test]

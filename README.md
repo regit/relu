@@ -47,8 +47,8 @@ commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.
 | `[` / `]` | previous / next hunk |
 | `{` / `}` | previous / next file |
 | `h`/`l` | scroll the diff sideways |
-| `e` | ask Claude to explain the commit |
-| `E` | ask Claude to explain the hunk under the cursor |
+| `e` | ask Claude to explain the selected lines if any, else the hunk under the cursor (in the diff pane), else the commit |
+| `E` | ask Claude to explain the whole commit |
 | `v` | start / stop selecting lines in the diff |
 | `a` | ask a question: about the selected lines, or else about the commit |
 | `c` | show / hide the Claude pane |

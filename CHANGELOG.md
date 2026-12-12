@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-12
+
+### Changed
+
+- `e` now explains the most specific thing at hand: the selected lines if
+  there is a selection, else the hunk under the cursor when in the diff pane,
+  else the commit. `E` (previously "explain hunk") always explains the whole
+  commit.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
