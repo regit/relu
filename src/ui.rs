@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Paragraph};
 
 use crate::app::{App, Focus};
 use crate::session::Session;
-use crate::git::LineKind;
+use crate::git::{LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
 use crate::markdown;
 use crate::text::{expand_tabs, wrap};
@@ -71,6 +71,23 @@ fn follow(top: usize, cursor: usize, height: usize) -> usize {
     }
 }
 
+/// Branch and tag names as coloured spans: `[branch]`, `<tag>`, `{remote}`.
+/// The checked-out branch is bold.
+fn label_spans(labels: &[RefLabel]) -> Vec<Span<'static>> {
+    let mut spans = Vec::with_capacity(labels.len() * 2);
+    for l in labels {
+        let (text, style) = match l.kind {
+            RefKind::Head => (format!("[{}]", l.name), Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)),
+            RefKind::Branch => (format!("[{}]", l.name), Style::new().fg(Color::Green)),
+            RefKind::Tag => (format!("<{}>", l.name), Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            RefKind::Remote => (format!("{{{}}}", l.name), Style::new().fg(Color::Magenta)),
+        };
+        spans.push(Span::styled(text, style));
+        spans.push(Span::raw(" "));
+    }
+    spans
+}
+
 fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Commits;
     let mut title = vec![Span::raw(format!(" Commits {}/{} ", app.selected + 1, app.commits.len()))];
@@ -97,19 +114,22 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
     for idx in top..(top + height).min(app.commits.len()) {
         let selected = idx == app.selected;
         let fresh = app.fresh.contains(&app.commits[idx]);
+        let labels = label_spans(app.labels.get(&app.commits[idx]).map_or(&[], Vec::as_slice));
         let Some(info) = app.info(idx) else {
             lines.push(Line::raw("?"));
             continue;
         };
         let marker = if fresh { "*" } else { " " };
-        let mut line = Line::from(vec![
+        let mut spans = vec![
             Span::styled(marker, Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)),
             Span::styled(info.short.clone(), Style::new().fg(if fresh { Color::Green } else { Color::Cyan })),
             Span::raw(" "),
             Span::styled(info.date.clone(), Style::new().fg(Color::Blue)),
             Span::raw(" "),
-            Span::raw(info.summary.clone()),
-        ]);
+        ];
+        spans.extend(labels);
+        spans.push(Span::raw(info.summary.clone()));
+        let mut line = Line::from(spans);
         if selected {
             let mut style = Style::new().add_modifier(Modifier::REVERSED);
             if focused {
@@ -132,6 +152,11 @@ fn draw_message(f: &mut Frame, app: &mut App, area: Rect) {
         lines.push(Line::from(vec![Span::styled("commit ", label), Span::styled(d.sha.clone(), Style::new().fg(Color::Cyan))]));
         lines.push(Line::from(vec![Span::styled("Author ", label), Span::raw(d.author.clone())]));
         lines.push(Line::from(vec![Span::styled("Date   ", label), Span::raw(d.date.clone())]));
+        if let Some(labels) = app.labels.get(&app.commits[app.selected]) {
+            let mut spans = vec![Span::styled("Refs   ", label)];
+            spans.extend(label_spans(labels));
+            lines.push(Line::from(spans));
+        }
         lines.push(Line::raw(""));
         let mut first = true;
         for l in wrap(&d.message, width) {

@@ -32,6 +32,9 @@ reviewed repository with read-only tools (file reading, search, `git show`,
 modify anything. Each commit has its own conversation: follow-up questions
 keep their context for as long as relu runs.
 
+The commit list shows where branches and tags are: `[branch]` (bold for the
+checked-out one), `<tag>` and `{remote/branch}`.
+
 relu watches the repository: when commits arrive (for example from a Claude
 Code session working in the same tree) the list updates in place and the new
 commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.

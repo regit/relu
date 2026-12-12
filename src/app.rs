@@ -9,7 +9,7 @@ use git2::Oid;
 use ratatui::text::Line;
 
 use crate::assistant::{Assistant, Event, Request, Running};
-use crate::git::{CommitDetail, CommitDiff, CommitInfo, Repo};
+use crate::git::{CommitDetail, CommitDiff, CommitInfo, RefLabel, Repo};
 use crate::prompt::{self, Scope};
 use crate::highlight::{Highlighter, Styled};
 use crate::session::Session;
@@ -62,6 +62,8 @@ pub struct App {
     /// Commits that appeared while running and were not looked at yet.
     pub fresh: HashSet<Oid>,
     refs_fingerprint: u64,
+    /// Branches and tags pointing at each commit.
+    pub labels: HashMap<Oid, Vec<RefLabel>>,
     last_refresh: Instant,
     /// Until when the arrival of new commits is flashed on screen.
     flash_until: Option<Instant>,
@@ -111,6 +113,7 @@ pub struct App {
 impl App {
     pub fn new(repo: Repo, rev_args: Vec<String>, assistant: Box<dyn Assistant>) -> Result<Self> {
         let refs_fingerprint = repo.refs_fingerprint();
+        let labels = repo.ref_labels();
         let commits = repo.list_commits(&rev_args)?;
         if commits.is_empty() {
             bail!("no commits to show");
@@ -122,6 +125,7 @@ impl App {
             infos: HashMap::new(),
             fresh: HashSet::new(),
             refs_fingerprint,
+            labels,
             last_refresh: Instant::now(),
             flash_until: None,
             bell: false,
@@ -222,16 +226,18 @@ impl App {
             return false;
         }
         self.refs_fingerprint = fingerprint;
+        // A ref moved: labels changed even if the list turns out the same.
+        self.labels = self.repo.ref_labels();
         let list = match self.repo.list_commits(&self.rev_args) {
             Ok(list) if !list.is_empty() => list,
-            Ok(_) => return false,
+            Ok(_) => return true,
             Err(e) => {
                 self.status = format!("refresh failed: {e:#}");
                 return true;
             }
         };
         if list == self.commits {
-            return false;
+            return true;
         }
         let known: HashSet<Oid> = self.commits.iter().copied().collect();
         let arrived: Vec<Oid> = list.iter().copied().filter(|o| !known.contains(o)).collect();

@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-12
+
+### Added
+
+- Branches, tags and HEAD are shown in the commit list, in front of the
+  commit they point at: `[branch]` (bold for the checked-out one), `<tag>`,
+  `{remote/branch}`. The message pane lists them on a `Refs` line. They
+  follow the repository as refs move.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

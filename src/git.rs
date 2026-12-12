@@ -1,6 +1,7 @@
 //! Read-only access to the repository under review: commit list, commit
 //! details and a flat, line-addressable diff model.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,6 +29,22 @@ pub struct CommitDetail {
     pub author: String,
     pub date: String,
     pub message: String,
+}
+
+/// What kind of ref points at a commit. Ordered as they are displayed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefKind {
+    /// The checked-out branch, or `HEAD` itself when detached.
+    Head,
+    Branch,
+    Tag,
+    Remote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RefLabel {
+    pub kind: RefKind,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +152,37 @@ impl Repo {
             }
         }
         h.finish()
+    }
+
+    /// Branches, tags and HEAD, by the commit they point at.
+    pub fn ref_labels(&self) -> HashMap<Oid, Vec<RefLabel>> {
+        let mut labels: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
+        let head = self.repo.head().ok();
+        let current = head.as_ref().map(|h| h.name_bytes().to_vec());
+        if self.repo.head_detached().unwrap_or(false)
+            && let Some(commit) = head.as_ref().and_then(|h| h.peel_to_commit().ok())
+        {
+            labels.entry(commit.id()).or_default().push(RefLabel { kind: RefKind::Head, name: "HEAD".into() });
+        }
+        for r in self.repo.references().into_iter().flatten().flatten() {
+            let full = String::from_utf8_lossy(r.name_bytes()).into_owned();
+            let (kind, name) = if let Some(name) = full.strip_prefix("refs/heads/") {
+                let checked_out = current.as_deref() == Some(r.name_bytes());
+                (if checked_out { RefKind::Head } else { RefKind::Branch }, name)
+            } else if let Some(name) = full.strip_prefix("refs/tags/") {
+                (RefKind::Tag, name)
+            } else if let Some(name) = full.strip_prefix("refs/remotes/").filter(|n| !n.ends_with("/HEAD")) {
+                (RefKind::Remote, name)
+            } else {
+                continue;
+            };
+            // Annotated tags are followed to the commit they tag.
+            if let Ok(commit) = r.peel_to_commit() {
+                labels.entry(commit.id()).or_default().push(RefLabel { kind, name: name.to_string() });
+            }
+        }
+        labels.values_mut().for_each(|l| l.sort());
+        labels
     }
 
     /// List commits by delegating to `git rev-list`, so every revision syntax
@@ -342,6 +390,30 @@ pub(crate) mod tests {
         assert_eq!(list[0], second);
         assert_eq!(repo.list_commits(&["HEAD~1..HEAD".into()]).unwrap(), vec![second]);
         assert_eq!(repo.list_commits(&["--".into(), "b.txt".into()]).unwrap(), vec![second]);
+    }
+
+    #[test]
+    fn refs_are_labelled_by_commit() {
+        let (dir, repo, second) = sample();
+        let first = repo.list_commits(&[]).unwrap()[1];
+        let git = Repository::open(dir.path()).unwrap();
+        let sig = Signature::new("Ada", "ada@example.org", &Time::new(1_700_000_000, 0)).unwrap();
+        git.tag("v1.0", &git.find_object(first, None).unwrap(), &sig, "annotated", false).unwrap();
+        git.tag_lightweight("wip", &git.find_object(second, None).unwrap(), false).unwrap();
+        git.branch("topic", &git.find_commit(second).unwrap(), false).unwrap();
+        git.reference("refs/remotes/origin/main", first, false, "").unwrap();
+        git.reference("refs/remotes/origin/HEAD", first, false, "").unwrap();
+
+        let head = git.head().unwrap().shorthand().unwrap().to_string();
+        let labels = repo.ref_labels();
+        let of = |oid| -> Vec<(RefKind, &str)> { labels[&oid].iter().map(|l| (l.kind, l.name.as_str())).collect() };
+        assert_eq!(of(second), [(RefKind::Head, head.as_str()), (RefKind::Branch, "topic"), (RefKind::Tag, "wip")]);
+        assert_eq!(of(first), [(RefKind::Tag, "v1.0"), (RefKind::Remote, "origin/main")]);
+
+        git.set_head_detached(first).unwrap();
+        let labels = repo.ref_labels();
+        assert_eq!(labels[&first][0], RefLabel { kind: RefKind::Head, name: "HEAD".into() });
+        assert_eq!(labels[&second][0].kind, RefKind::Branch);
     }
 
     #[test]
