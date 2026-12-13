@@ -630,13 +630,13 @@ pub(crate) mod tests {
         let root = Path::new("/r");
         let (connection, log) = fake(Server::Clangd, root, knowing);
         let mut c = connection.unwrap();
-        // The server's own questions are answered: one null per item asked.
+        let (hover, locations) = c.look_up(&query(Some(document(root, "v1")), false), &|_| {}).unwrap();
+        // The server has read all that came before its answer: its own
+        // questions were answered, one null per item asked.
         let answers: Vec<Value> = log.lock().unwrap().iter().filter(|m| m.get("method").is_none()).cloned().collect();
         assert_eq!(answers[0], json!({ "jsonrpc": "2.0", "id": "cfg", "result": [null, null] }));
         assert_eq!(answers[1]["result"], Value::Null);
         assert_eq!(sent(&log, "initialized").len(), 1);
-
-        let (hover, locations) = c.look_up(&query(Some(document(root, "v1")), false), &|_| {}).unwrap();
         assert_eq!(hover.as_deref(), Some("Adds one."));
         assert_eq!(locations, [Location { path: "/r/a.c".into(), line: 1, col: 4, in_document: true }]);
         let (_, uses) = c.look_up(&query(Some(document(root, "v1")), true), &|_| {}).unwrap();
