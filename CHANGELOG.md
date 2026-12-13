@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.17.0] - 2026-12-13
+
+### Added
+
+- `y` in the Claude pane copies the last answer to the clipboard, as the
+  Markdown Claude wrote, through the terminal (OSC 52: kitty, foot,
+  Alacritty, WezTerm, iTerm2, xterm, tmux with `set-clipboard on`; works
+  over ssh).
+- `M` leaves the mouse to the terminal so text can be selected with a plain
+  drag, and takes it back. Zooming a pane with `z` first keeps the
+  selection inside it.
+
 ## [0.16.0] - 2026-12-13
 
 ### Added

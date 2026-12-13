@@ -102,6 +102,10 @@ pub struct App {
     flash_until: Option<Instant>,
     /// A terminal bell is due.
     bell: bool,
+    /// Text to put on the clipboard, for the main loop to send.
+    clipboard: Option<String>,
+    /// relu takes the mouse, rather than leave it to the terminal.
+    pub mouse: bool,
     pub selected: usize,
     pub commits_view: Scroll,
 
@@ -178,6 +182,8 @@ impl App {
             last_refresh: Instant::now(),
             flash_until: None,
             bell: false,
+            clipboard: None,
+            mouse: true,
             selected: 0,
             commits_view: Scroll::default(),
             detail: None,
@@ -336,6 +342,11 @@ impl App {
     /// True for a short while after new commits arrived.
     pub fn flashing(&self) -> bool {
         self.flash_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Text to copy to the clipboard, once.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
     }
 
     /// True once per arrival of commits: time to ring the terminal bell.
@@ -526,6 +537,30 @@ impl App {
         self.fix.as_ref().is_some_and(|f| matches!(f.stage, fix::Stage::Confirm { .. }))
     }
 
+    /// Put the last answer about the commit on screen on the clipboard, as
+    /// the Markdown Claude wrote.
+    fn copy_answer(&mut self) {
+        let answer = self.session().and_then(|s| s.turns.iter().rev().map(|t| t.answer.trim()).find(|a| !a.is_empty()));
+        let answer = answer.map(str::to_string);
+        match answer {
+            Some(answer) => {
+                self.status = format!("answer copied to the clipboard ({} lines)", answer.lines().count());
+                self.clipboard = Some(answer);
+            }
+            None => self.status = "no answer to copy".into(),
+        }
+    }
+
+    /// Give the mouse to the terminal, for selecting text, or take it back.
+    fn toggle_mouse(&mut self) {
+        self.mouse = !self.mouse;
+        self.status = if self.mouse {
+            "mouse back to relu".into()
+        } else {
+            "mouse left to the terminal: drag to select text (z zooms a pane first), M takes it back".into()
+        };
+    }
+
     fn cancel_request(&mut self) {
         let Some((oid, running)) = self.running.take() else {
             return;
@@ -660,6 +695,7 @@ impl App {
                 }
             }
             Focus::Diff => self.on_diff_key(key),
+            Focus::Chat if key.code == KeyCode::Char('y') => self.copy_answer(),
             _ => {}
         }
     }
@@ -693,6 +729,7 @@ impl App {
             KeyCode::Tab => self.cycle_focus(1),
             KeyCode::BackTab => self.cycle_focus(-1),
             KeyCode::Char('z') => self.zoom = !self.zoom,
+            KeyCode::Char('M') => self.toggle_mouse(),
             KeyCode::Char('J') | KeyCode::Char('n') => self.select_by(1),
             KeyCode::Char('K') | KeyCode::Char('p') => self.select_by(-1),
             KeyCode::Char('c') => {
@@ -828,7 +865,7 @@ impl App {
                 "e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"
             ),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
-            Focus::Chat => format!("j/k scroll  d symbol  e explain  {common}"),
+            Focus::Chat => format!("j/k scroll  y copy answer  d symbol  e explain  {common}"),
             _ => format!("j/k scroll  e explain  {common}"),
         }
     }
@@ -1002,6 +1039,33 @@ pub(crate) mod tests {
         git.set_head_detached(second).unwrap();
         app.reload();
         assert!(app.title().contains(&format!("[detached at {}]", &second.to_string()[..7])), "{}", app.title());
+    }
+
+    #[test]
+    fn y_copies_the_last_answer_and_m_hands_the_mouse_over() {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        app.focus = Focus::Chat;
+        press(&mut app, 'y');
+        assert_eq!(app.take_clipboard(), None);
+        assert_eq!(app.status, "no answer to copy");
+
+        let session = app.sessions.entry(app.current_oid()).or_default();
+        session.start_turn("why".into());
+        session.apply(Event::Text("Because **this**.\n\n```c\nint a;\n```\n".into()));
+        session.start_turn("cancelled".into());
+        press(&mut app, 'y');
+        // The newest answer that has text, as written.
+        assert_eq!(app.take_clipboard().as_deref(), Some("Because **this**.\n\n```c\nint a;\n```"));
+        assert_eq!(app.take_clipboard(), None, "sent once");
+        assert!(app.status.starts_with("answer copied"));
+
+        assert!(app.mouse);
+        press(&mut app, 'M');
+        assert!(!app.mouse && app.status.starts_with("mouse left to the terminal"));
+        press(&mut app, 'M');
+        assert!(app.mouse);
     }
 
     #[test]

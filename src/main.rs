@@ -89,17 +89,13 @@ fn main() -> Result<()> {
     }
 
     let mut terminal = ratatui::init();
-    let mouse = !cli.no_mouse;
-    if mouse {
-        execute!(std::io::stdout(), EnableMouseCapture)?;
-    }
+    app.mouse = !cli.no_mouse;
     // Save the terminal's title (where it keeps a stack of them) to give it
     // back on exit; relu's own is set as it changes.
     print!("\x1b[22;0t");
     let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);
-    if mouse {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
-    }
+    // Whatever was toggled with M, leave the mouse to the terminal.
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     print!("\x1b[23;0t");
     ratatui::restore();
     result
@@ -107,8 +103,22 @@ fn main() -> Result<()> {
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell: bool) -> Result<()> {
     let mut title = String::new();
+    let mut captured = false;
     while !app.quit {
         terminal.draw(|f| ui::draw(f, app))?;
+        if app.mouse != captured {
+            captured = app.mouse;
+            if captured {
+                execute!(std::io::stdout(), EnableMouseCapture)?;
+            } else {
+                execute!(std::io::stdout(), DisableMouseCapture)?;
+            }
+        }
+        if let Some(text) = app.take_clipboard() {
+            // OSC 52: the terminal puts the text on the system clipboard.
+            print!("\x1b]52;c;{}\x07", text::base64(text.as_bytes()));
+            std::io::stdout().flush()?;
+        }
         if app.title() != title {
             title = app.title();
             execute!(std::io::stdout(), SetTitle(&title))?;

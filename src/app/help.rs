@@ -144,6 +144,7 @@ impl App {
                     HALF,
                     ("g/G", "top / newest text (G follows the answer)"),
                     ("d", "look up a symbol quoted in the visible part of the answer"),
+                    ("y", "copy the last answer to the clipboard"),
                 ],
             ),
         };
@@ -169,6 +170,15 @@ impl App {
             ("J/K  n/p", "next / previous commit".into()),
             ("S", "squash this commit into the one before it (press twice)".into()),
             ("z", if self.zoom { "leave zoom" } else { "zoom the focused pane" }.into()),
+            (
+                "M",
+                if self.mouse {
+                    "leave the mouse to the terminal, to select text"
+                } else {
+                    "take the mouse back from the terminal"
+                }
+                .into(),
+            ),
         ];
         if let Some(what) = self.escape_target() {
             anywhere.push(("Esc", what.into()));

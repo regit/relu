@@ -58,7 +58,8 @@ the diff instead of under it.
 
 The mouse works too: a click focuses a pane, picks a commit in the list or
 moves the cursor to a line of the diff, and the wheel scrolls the pane under
-the pointer. To select text for copying, hold Shift while dragging (in most
+the pointer. To select text for copying, press `M` to leave the mouse to the
+terminal (and `M` again to take it back), hold Shift while dragging (in most
 terminals), or start relu with `--no-mouse`.
 
 ## Keys
@@ -84,6 +85,8 @@ Press `?` at any time for the keys available in the current context.
 | `S` `S` | squash the commit on screen into the one before it |
 | `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
 | `c` | show / hide the Claude pane |
+| `y` | in the Claude pane, copy the last answer to the clipboard (as Markdown, through the terminal: OSC 52) |
+| `M` | leave the mouse to the terminal to select text, or take it back |
 | `z` | zoom the focused pane |
 | `Esc` | drop the selection, else cancel the running request, else clear the highlight of the lines last asked about |
 | `q` | back to the commit list, then quit (`Q` quits at once) |
