@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.1] - 2026-12-13
+
+### Fixed
+
+- A follow-up question with `a` after asking about selected lines is about
+  those lines again, as long as they are highlighted, instead of about the
+  whole commit. `Esc` clears the highlight to ask about the commit.
+
 ## [0.13.0] - 2026-12-13
 
 ### Added

@@ -37,7 +37,7 @@ impl App {
         } else if self.running.is_some() {
             Some("cancel Claude's running answer")
         } else if self.asked.is_some() {
-            Some("clear the highlight of the lines last asked about")
+            Some("clear the highlight of the lines last asked about (a then asks about the commit)")
         } else if self.zoom {
             Some("leave zoom")
         } else {
@@ -135,7 +135,11 @@ impl App {
             ),
         };
 
-        let question = if self.selection().is_some() { "the selected lines" } else { "the commit" };
+        let question = match (self.selection(), self.asked) {
+            (Some(_), _) => "the selected lines",
+            (None, Some(_)) => "the highlighted lines, as last time",
+            (None, None) => "the commit",
+        };
         let mut claude = vec![("e", self.explain_target().to_string())];
         if self.explain_target() != "explain the commit" {
             claude.push(("E", "explain the whole commit".into()));

@@ -68,7 +68,7 @@ Press `?` at any time for the keys available in the current context.
 | `e` | ask Claude to explain the selected lines if any, else the hunk under the cursor (in the diff pane), else the commit |
 | `E` | ask Claude to explain the whole commit |
 | `v` | start / stop selecting lines in the diff |
-| `a` | ask a question: about the selected lines, or else about the commit |
+| `a` | ask a question: about the selected lines, else about the lines still highlighted from the last question (`Esc` clears them), else about the commit |
 | `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
 | `c` | show / hide the Claude pane |
 | `z` | zoom the focused pane |

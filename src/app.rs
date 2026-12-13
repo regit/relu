@@ -509,9 +509,11 @@ impl App {
     }
 
     /// Open the question line: about the selected lines if there are any,
-    /// about the whole commit otherwise.
+    /// else about the lines still highlighted from the last question, so
+    /// that follow-ups stay on them, else about the whole commit.
     fn open_input(&mut self) {
-        let scope = self.selection().map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
+        let lines = self.selection().or(self.asked);
+        let scope = lines.map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
         self.input = Some(Input { scope, text: String::new() });
     }
 
@@ -865,6 +867,39 @@ pub(crate) mod tests {
         app.cursor = 0;
         press(&mut app, '<');
         assert_eq!(app.status, "not in a hunk");
+    }
+
+    #[test]
+    fn follow_up_questions_stay_on_the_lines_asked_about() {
+        let (_dir, repo, _) = sample();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut app = App::new(repo, Vec::new(), Box::new(Recorder(asked.clone()))).unwrap();
+        let press = |app: &mut App, code| {
+            app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            app.poll_assistant();
+        };
+        let ask = |app: &mut App, question: &str| {
+            press(app, KeyCode::Char('a'));
+            question.chars().for_each(|c| press(app, KeyCode::Char(c)));
+            press(app, KeyCode::Enter);
+        };
+        app.focus = Focus::Diff;
+        let hunk = app.diff.files[0].hunks[0].start;
+        app.cursor = hunk + 2;
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('j'));
+        ask(&mut app, "why");
+        ask(&mut app, "really");
+        // Esc clears the highlight: the next question is about the commit.
+        press(&mut app, KeyCode::Esc);
+        ask(&mut app, "and");
+
+        let lines = "```diff\n@@ -1,3 +1,4 @@\n-int b;\n+long b;\n```";
+        let asked = asked.borrow();
+        assert!(asked[0].contains(lines) && asked[0].ends_with("why\n"));
+        assert!(asked[1].contains(lines) && asked[1].ends_with("really\n"), "the follow-up kept the lines");
+        assert!(!asked[2].contains(lines) && asked[2].ends_with("and\n"));
+        assert_eq!(app.asked, None);
     }
 
     #[test]
