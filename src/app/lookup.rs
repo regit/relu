@@ -598,7 +598,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::tests::NoAssistant;
     use crate::git::Repo;
@@ -668,7 +668,7 @@ mod tests {
 
     /// A repository with a.c: AddOne defined at line 1, used at line 8 by
     /// Twice, and a.h declaring it. The cursor is on the use.
-    fn add_one(assistant: Box<dyn crate::assistant::Assistant>) -> (tempfile::TempDir, App, Oid) {
+    pub(crate) fn add_one(assistant: Box<dyn crate::assistant::Assistant>) -> (tempfile::TempDir, App, Oid) {
         let dir = tempfile::tempdir().unwrap();
         let git = git2::Repository::init(dir.path()).unwrap();
         std::fs::write(dir.path().join("a.h"), "int AddOne(int v);\n").unwrap();
@@ -685,12 +685,19 @@ mod tests {
         (dir, app, second)
     }
 
-    fn press(app: &mut App, code: KeyCode) {
+    #[test]
+    fn the_picker_says_how_to_choose() {
+        let (_dir, mut app, _) = add_one(Box::new(NoAssistant));
+        app.lookup.picker = Some(vec![Candidate { name: "AddOne".into(), at: None }]);
+        assert_eq!(app.lookup_hints().unwrap(), "press the letter of the symbol to look up, any other key to cancel");
+    }
+
+    pub(crate) fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
     /// Take in answers until no language server owes one.
-    fn settle(app: &mut App) {
+    pub(crate) fn settle(app: &mut App) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.lookup_pending() {
             app.poll_lookup();
@@ -706,11 +713,11 @@ mod tests {
         }
     }
 
-    fn use_server(app: &mut App, start: fn(Server, &Path) -> anyhow::Result<crate::lsp::Connection>) {
+    pub(crate) fn use_server(app: &mut App, start: fn(Server, &Path) -> anyhow::Result<crate::lsp::Connection>) {
         app.lookup.lsp = Some(Lsp::with_start(app.repo.workdir(), start));
     }
 
-    fn knowing(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
+    pub(crate) fn knowing(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
         crate::lsp::tests::fake(server, root, crate::lsp::tests::knowing).0
     }
 
@@ -745,7 +752,7 @@ mod tests {
         assert!(!app.lookup_pending() && peek(&app).show_refs);
     }
 
-    fn declaring(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
+    pub(crate) fn declaring(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
         let header = crate::lsp::to_uri(&root.join("a.h"));
         crate::lsp::tests::fake(server, root, move |method, params| match method {
             "textDocument/definition" => {

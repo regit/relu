@@ -245,3 +245,111 @@ fn draw_file(f: &mut Frame, file: &mut FileView, area: Rect, light: bool) {
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::KeyCode;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Style;
+    use ratatui::text::Span;
+
+    use crate::app::lookup::tests::{add_one, declaring, knowing, press, settle, use_server};
+    use crate::app::tests::NoAssistant;
+    use crate::app::{App, Focus};
+    use crate::markdown;
+
+    /// The screen as text, one row per line.
+    fn screen(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..30).map(|y| (0..110).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n").collect()
+    }
+
+    fn titles(app: &App) -> Vec<&'static str> {
+        app.help().iter().map(|s| s.title).collect()
+    }
+
+    #[test]
+    fn a_peek_shows_documentation_definitions_then_uses() {
+        let (_dir, mut app, second) = add_one(Box::new(NoAssistant));
+        use_server(&mut app, declaring);
+        press(&mut app, KeyCode::Char('d'));
+        assert!(screen(&mut app).contains("... asking clangd"));
+        settle(&mut app);
+
+        let shown = screen(&mut app);
+        assert!(shown.contains(" AddOne (clangd and text search) "), "{shown}");
+        assert!(shown.contains("Adds one."), "{shown}");
+        assert!(shown.contains("▶ a.c:2") && shown.contains("  a.h:1  declaration"), "{shown}");
+        assert!(shown.contains("     2 int AddOne(int v)"), "{shown}");
+        assert_eq!(titles(&app), ["Symbol peek", "Always"]);
+        let keys: Vec<&str> = app.help()[0].keys.iter().map(|(k, _)| *k).collect();
+        assert!(keys.contains(&"Tab") && keys.contains(&"Enter"), "{keys:?}");
+
+        press(&mut app, KeyCode::Char('r'));
+        settle(&mut app);
+        let shown = screen(&mut app);
+        // The declaration the server gave is not a use.
+        assert!(shown.contains(" Uses of AddOne (clangd) ") && shown.contains("│1 use "), "{shown}");
+        assert!(shown.contains("▶✓ a.c:9  return AddOne(AddOne(v));"), "{shown}");
+        assert_eq!(titles(&app), ["Uses of a symbol", "Always"]);
+
+        // The file of a use, as in the commit; then the header, from disk.
+        press(&mut app, KeyCode::Enter);
+        let shown = screen(&mut app);
+        let origin = format!(" a.c:9 (at {}) ", &second.to_string()[..10]);
+        assert!(shown.contains(&origin), "{shown}");
+        assert!(shown.contains("   9     return AddOne(AddOne(v));"), "{shown}");
+        assert_eq!(titles(&app), ["File view", "Always"]);
+        press(&mut app, KeyCode::Char('l'));
+        assert!(screen(&mut app).contains("   9 rn AddOne(AddOne(v));"), "scrolled 8 columns");
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('r'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert!(screen(&mut app).contains(" a.h:1 (working tree) "));
+
+        // Uses the server does not confirm are told apart.
+        let (_dir, mut other, _) = add_one(Box::new(NoAssistant));
+        use_server(&mut other, knowing);
+        press(&mut other, KeyCode::Char('d'));
+        settle(&mut other);
+        press(&mut other, KeyCode::Char('r'));
+        settle(&mut other);
+        let shown = screen(&mut other);
+        assert!(shown.contains("2 uses, 1 confirmed by the language server (✓), the others match by name"), "{shown}");
+        assert!(shown.contains("   a.h:1  int AddOne(int v);"), "{shown}");
+
+        // Help on top of it all.
+        press(&mut app, KeyCode::Char('?'));
+        let shown = screen(&mut app);
+        assert!(shown.contains(" Keys available here ") && shown.contains(" any key closes "), "{shown}");
+        assert!(shown.contains("File view") && shown.contains("scroll sideways"), "{shown}");
+    }
+
+    #[test]
+    fn symbols_without_definition_and_the_picker() {
+        let (_dir, mut app, second) = add_one(Box::new(NoAssistant));
+        app.focus = Focus::Chat;
+        let code = Style::new().fg(markdown::CODE_FG);
+        let quoted = ratatui::text::Line::from(vec![Span::styled("Unknown", code), Span::styled("Twice", code)]);
+        app.chat_cache = Some(((second, 0, 0), vec![quoted]));
+        app.chat_view.height = 10;
+
+        press(&mut app, KeyCode::Char('d'));
+        let shown = screen(&mut app);
+        assert!(shown.contains(" Look up ") && shown.contains(" a  Unknown") && shown.contains(" b  Twice"), "{shown}");
+        assert_eq!(titles(&app), ["Choosing a symbol", "Always"]);
+
+        press(&mut app, KeyCode::Char('a'));
+        let shown = screen(&mut app);
+        assert!(shown.contains(" Unknown (text search) "), "{shown}");
+        assert!(shown.contains("No definition of Unknown found. Press e to ask Claude about it."), "{shown}");
+        let keys: Vec<&str> = app.help()[0].keys.iter().map(|(k, _)| *k).collect();
+        assert!(!keys.contains(&"Tab") && !keys.contains(&"Enter"), "{keys:?}");
+        press(&mut app, KeyCode::Char('r'));
+        assert!(screen(&mut app).contains("No use of Unknown found"));
+    }
+}
