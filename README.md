@@ -6,6 +6,7 @@
 [![Coverage](https://codecov.io/gh/regit/relu/graph/badge.svg)](https://codecov.io/gh/regit/relu)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/regit/relu)](https://github.com/regit/relu/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/relu-review.svg)](https://crates.io/crates/relu-review)
 
 A tig-like terminal tool to review git history commit by commit, with Claude
 at hand to explain a commit, a hunk, or any lines you select in the diff.
@@ -20,6 +21,21 @@ Claude explaining them.
 
 Beyond explaining, Claude can change the code: the fix lands as a new commit
 right after the one under review, ready to be reviewed and squashed in.
+
+## Installation
+
+relu needs `git` and the [Claude Code](https://claude.com/claude-code) `claude`
+command on the `PATH`.
+
+- **Prebuilt binary**, for Linux (x86_64, aarch64; static) and macOS (Intel,
+  Apple Silicon): `cargo binstall relu-review`, or download the archive for
+  your platform from the [latest release](https://github.com/regit/relu/releases/latest)
+  and put `relu` on your `PATH`. Each archive has a `.sha256` checksum.
+- **From crates.io**: `cargo install --locked relu-review` (Rust 1.89 or newer).
+  The crate is named `relu-review`, the command is `relu`.
+- **With Nix**: `nix run github:regit/relu`, or use the flake's package or
+  overlay.
+- **From source**: `cargo install --locked --path .` in a clone.
 
 ## Usage
 

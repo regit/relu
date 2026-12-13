@@ -1,11 +1,28 @@
 [package]
-name = "relu"
-version = "0.17.0"
+# The binary is `relu`; the name is taken on crates.io.
+name = "relu-review"
+version = "0.18.0"
 edition = "2024"
 rust-version = "1.89"
 description = "tig-like terminal git history reviewer with Claude built in"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/regit/relu"
+readme = "README.md"
+keywords = ["git", "review", "tui", "claude", "ai"]
+categories = ["command-line-utilities", "development-tools"]
+# Only what is needed to build and to read about it.
+include = ["/src", "/Cargo.toml", "/Cargo.lock", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+
+[[bin]]
+name = "relu"
+path = "src/main.rs"
+
+# For `cargo binstall relu-review`: the archives the release workflow
+# attaches to each GitHub release.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/relu-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
 
 [dependencies]
 anyhow = "1.0.105"

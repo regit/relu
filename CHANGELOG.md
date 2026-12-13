@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] - 2026-12-13
+
+### Added
+
+- Prebuilt binaries for Linux (x86_64, aarch64, static) and macOS (Intel,
+  Apple Silicon) are attached to each GitHub release, with SHA-256
+  checksums; `cargo binstall relu-review` installs them.
+- relu is published on crates.io as `relu-review` (the name `relu` is
+  taken): `cargo install --locked relu-review`. The command is still `relu`.
+
+### Changed
+
+- The package is named `relu-review`. Releases, with their notes from this
+  changelog, are made by the release workflow when a version tag is pushed.
+
 ## [0.17.0] - 2026-12-13
 
 ### Added

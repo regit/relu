@@ -30,7 +30,7 @@ use assistant::ClaudeCli;
 /// Review git history commit by commit, tig style, with Claude at hand to
 /// explain a commit or the lines you select.
 #[derive(Parser)]
-#[command(version, about)]
+#[command(name = "relu", version, about)]
 struct Cli {
     /// Repository to open (default: the current directory)
     #[arg(short = 'C', long, value_name = "PATH")]
