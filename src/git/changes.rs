@@ -90,10 +90,11 @@ impl Repo {
         };
 
         // Same author and time each time: same changes, same commit ids.
-        let you = self.repo.signature().ok();
-        let name = you.as_ref().and_then(|s| s.name().ok().map(str::to_string)).unwrap_or_else(|| "relu".into());
-        let email = you.as_ref().and_then(|s| s.email().ok().map(str::to_string)).unwrap_or_default();
-        let sig = Signature::new(&name, &email, &head.committer().when())?;
+        // Without a configured identity, HEAD's committer: git refuses an empty one.
+        let you = self.repo.signature().unwrap_or_else(|_| head.committer().to_owned());
+        let when = head.committer().when();
+        let sig = Signature::new(you.name().unwrap_or("relu"), you.email().unwrap_or("relu"), &when)
+            .or_else(|_| Signature::new("relu", "relu", &when))?;
         let commit = |kind: Pending, tree: Oid, parent: &git2::Commit| -> Result<Oid> {
             let tree = self.repo.find_tree(tree)?;
             Ok(self.repo.commit(None, &sig, &sig, &kind.message(), &tree, &[parent])?)

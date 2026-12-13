@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.20.1] - 2026-12-14
+
+### Fixed
+
+- Unstaged and staged changes are listed when git has no identity
+  configured (`user.name`, `user.email`), as in the nix build sandbox:
+  they silently disappeared, as git refused the empty author.
+
 ## [0.20.0] - 2026-12-13
 
 ### Added
