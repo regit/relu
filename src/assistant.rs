@@ -225,6 +225,96 @@ mod tests {
         );
     }
 
+    /// A `claude` stand-in: a shell script with this body, in `dir`.
+    #[cfg(unix)]
+    fn fake_claude(dir: &std::path::Path, body: &str) -> ClaudeCli {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("claude");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ClaudeCli { program: program.to_string_lossy().into_owned(), model: Some("opus".into()) }
+    }
+
+    fn request(cwd: &std::path::Path, edit: bool) -> Request {
+        Request {
+            prompt: "What does it do?".into(),
+            system: "Be brief.".into(),
+            resume: Some("s0".into()),
+            cwd: cwd.to_path_buf(),
+            edit,
+        }
+    }
+
+    /// Every event of a request, up to its end.
+    fn events(running: &Running) -> Vec<Event> {
+        let mut all = Vec::new();
+        while let Ok(event) = running.events.recv_timeout(std::time::Duration::from_secs(10)) {
+            let done = matches!(event, Event::Done { .. });
+            all.push(event);
+            if done {
+                break;
+            }
+        }
+        all
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_is_run_with_the_prompt_on_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = fake_claude(
+            dir.path(),
+            r#"printf '%s\n' "$@" > args; cat > prompt
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"It adds."}}}'
+echo '{"type":"result","subtype":"success","is_error":false}'"#,
+        );
+        let work = tempfile::tempdir().unwrap();
+        let running = claude.ask(request(work.path(), false)).unwrap();
+        assert_eq!(
+            events(&running),
+            [Event::Session("s1".into()), Event::Text("It adds.".into()), Event::Done { error: None }]
+        );
+        // It ran in the requested directory, read-only, in the session to resume.
+        assert_eq!(std::fs::read_to_string(work.path().join("prompt")).unwrap(), "What does it do?");
+        let args = std::fs::read_to_string(work.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
+        assert_eq!((after("--tools"), after("--disallowedTools")), (AVAILABLE_TOOLS, DENIED_TOOLS));
+        assert_eq!((after("--resume"), after("--model"), after("--append-system-prompt")), ("s0", "opus", "Be brief."));
+
+        // Asked to change the code, it may edit.
+        let running = claude.ask(request(work.path(), true)).unwrap();
+        events(&running);
+        let args = std::fs::read_to_string(work.path().join("args")).unwrap();
+        assert!(args.contains(EDIT_ALLOWED_TOOLS) && args.contains(EDIT_DENIED_TOOLS), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_failing_or_cancelled_ends_the_answer_with_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        // What it says on stderr is the error.
+        let claude = fake_claude(dir.path(), "echo 'not logged in' >&2; exit 1");
+        let running = claude.ask(request(work, false)).unwrap();
+        assert_eq!(events(&running), [Event::Done { error: Some("not logged in".into()) }]);
+        // Without a word.
+        let claude = fake_claude(dir.path(), "exit 2");
+        let running = claude.ask(request(work, false)).unwrap();
+        let [Event::Done { error: Some(error) }] = &events(&running)[..] else { panic!("no error") };
+        assert!(error.starts_with("claude exited without an answer"), "{error}");
+        // Cancelled while it works.
+        let claude = fake_claude(dir.path(), "exec sleep 30");
+        let running = claude.ask(request(work, false)).unwrap();
+        running.cancel();
+        let [Event::Done { error: Some(error) }] = &events(&running)[..] else { panic!("no error") };
+        assert!(error.starts_with("claude exited without an answer"), "{error}");
+        // Not installed.
+        let missing = ClaudeCli { program: "relu-test-no-claude".into(), model: None };
+        let error = missing.ask(request(work, false)).err().unwrap();
+        assert_eq!(error.to_string(), "cannot run `relu-test-no-claude` (is Claude Code installed?)");
+    }
     #[test]
     fn reports_errors_and_skips_subagents() {
         let err = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#;
