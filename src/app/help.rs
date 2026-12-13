@@ -235,6 +235,53 @@ mod tests {
     }
 
     #[test]
+    fn help_covers_every_pane_and_state() {
+        let (_dir, repo, _) = sample();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut app = App::new(repo, Vec::new(), Box::new(crate::app::tests::Recorder(asked))).unwrap();
+        let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+
+        app.focus = Focus::Message;
+        assert_eq!(app.help()[0].title, "Commit message");
+        app.focus = Focus::Chat;
+        assert_eq!(app.help()[0].title, "Claude pane");
+        assert_eq!(describe(&app, "y").unwrap(), "copy the last answer to the clipboard");
+
+        // Zoomed: q and Esc leave the zoom.
+        press(&mut app, 'z');
+        assert_eq!(
+            (describe(&app, "z").unwrap(), describe(&app, "q").unwrap()),
+            ("leave zoom".into(), "leave zoom".into())
+        );
+        assert_eq!(describe(&app, "Esc").unwrap(), "leave zoom");
+        press(&mut app, 'z');
+
+        // The mouse given to the terminal, the Claude pane hidden or shown.
+        press(&mut app, 'M');
+        assert_eq!(describe(&app, "M").unwrap(), "take the mouse back from the terminal");
+        press(&mut app, 'M');
+        assert_eq!(describe(&app, "M").unwrap(), "leave the mouse to the terminal, to select text");
+        app.chat_visible = false;
+        assert_eq!(describe(&app, "c").unwrap(), "show the Claude pane");
+        app.chat_visible = true;
+        assert_eq!(describe(&app, "c").unwrap(), "hide the Claude pane");
+
+        // After a question about some lines, Esc forgets them.
+        app.focus = Focus::Diff;
+        app.cursor = app.diff.files[0].hunks[0].start + 1;
+        press(&mut app, 'v');
+        press(&mut app, 'e');
+        assert!(app.running.is_some());
+        assert_eq!(describe(&app, "Esc").unwrap(), "cancel Claude's running answer");
+        assert!(app.help()[1].keys.iter().any(|(_, d)| d.starts_with("Claude is answering")));
+        app.poll_assistant();
+        assert_eq!(
+            describe(&app, "Esc").unwrap(),
+            "clear the highlight of the lines last asked about (a then asks about the commit)"
+        );
+        assert_eq!(describe(&app, "a").unwrap(), "ask a question about the highlighted lines, as last time");
+    }
+    #[test]
     fn question_mark_opens_help_and_the_next_key_only_closes_it() {
         let (_dir, repo, _) = sample();
         let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();

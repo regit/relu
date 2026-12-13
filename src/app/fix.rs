@@ -390,6 +390,8 @@ mod tests {
         app.poll_assistant();
         // The resolution came back at once: it waits for the user.
         assert!(app.awaiting_confirmation());
+        let help = app.help();
+        assert_eq!((help[0].title, help[0].keys[0].0), ("Claude resolved a conflict", "y"));
         assert!(prompts.borrow()[1].contains("conflicts in: f.txt"));
         assert_eq!(app.current_oid(), ids[0], "the conversation is on screen");
         assert!(app.session().unwrap().turns[1].answer.contains("+Bee"));
