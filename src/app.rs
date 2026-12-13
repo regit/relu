@@ -19,6 +19,7 @@ use crate::session::Session;
 
 pub mod help;
 pub mod lookup;
+pub mod mouse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -136,6 +137,9 @@ pub struct App {
     /// Symbol lookup screens shown over the panes.
     pub lookup: lookup::Lookup,
 
+    /// Where each pane was drawn last, for the mouse.
+    pub panes: Vec<(Focus, ratatui::layout::Rect)>,
+
     /// The `?` window is shown.
     pub help_open: bool,
     pub focus: Focus,
@@ -185,6 +189,7 @@ impl App {
             hunk_styles: HashMap::new(),
             light: false,
             lookup: lookup::Lookup::default(),
+            panes: Vec::new(),
             help_open: false,
             focus: Focus::Commits,
             zoom: false,

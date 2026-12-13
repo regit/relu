@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use crossterm::execute;
 use ratatui::DefaultTerminal;
 
 use app::App;
@@ -58,6 +59,11 @@ struct Cli {
     #[arg(long)]
     no_lsp: bool,
 
+    /// Leave the mouse to the terminal (for selecting text) instead of
+    /// using it to focus panes and scroll
+    #[arg(long)]
+    no_mouse: bool,
+
     /// Use background colours suited to a light terminal
     #[arg(long)]
     light: bool,
@@ -82,7 +88,14 @@ fn main() -> Result<()> {
     }
 
     let mut terminal = ratatui::init();
+    let mouse = !cli.no_mouse;
+    if mouse {
+        execute!(std::io::stdout(), EnableMouseCapture)?;
+    }
     let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);
+    if mouse {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    }
     ratatui::restore();
     result
 }
@@ -94,10 +107,10 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell:
         let mut wait = Duration::from_millis(if app.busy() || app.flashing() || app.lookup_pending() { 40 } else { 250 });
         // Handle every queued key before redrawing, so held keys stay responsive.
         while event::poll(wait)? {
-            if let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
-                app.on_key(key);
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
+                Event::Mouse(mouse) => app.on_mouse(mouse),
+                _ => {}
             }
             wait = Duration::ZERO;
         }

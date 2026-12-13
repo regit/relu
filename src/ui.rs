@@ -22,6 +22,7 @@ mod lookup;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let [main, bottom] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
+    app.panes.clear();
     if app.zoom {
         draw_pane(f, app, app.focus, main);
     } else {
@@ -57,6 +58,7 @@ fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_pane(f: &mut Frame, app: &mut App, pane: Focus, area: Rect) {
+    app.panes.push((pane, area));
     match pane {
         Focus::Commits => draw_commits(f, app, area),
         Focus::Message => draw_message(f, app, area),

@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] - 2026-12-13
+
+### Added
+
+- Mouse support: a click focuses a pane, selects a commit in the list or
+  moves the diff cursor to a line, and the wheel scrolls the pane under
+  the pointer, 3 lines a notch, without moving the focus. In a symbol peek
+  or file view the wheel scrolls that screen.
+- `--no-mouse` leaves the mouse to the terminal, for selecting text.
+
 ## [0.13.1] - 2026-12-13
 
 ### Fixed

@@ -50,6 +50,11 @@ go back to plain green and red lines.
 On a wide terminal (about 240 columns or more), the Claude pane sits beside
 the diff instead of under it.
 
+The mouse works too: a click focuses a pane, picks a commit in the list or
+moves the cursor to a line of the diff, and the wheel scrolls the pane under
+the pointer. To select text for copying, hold Shift while dragging (in most
+terminals), or start relu with `--no-mouse`.
+
 ## Keys
 
 Press `?` at any time for the keys available in the current context.
