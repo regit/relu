@@ -12,7 +12,7 @@ use git2::Oid;
 use ratatui::text::Line;
 
 use crate::assistant::{Assistant, Event, Request, Running};
-use crate::git::{CommitDetail, CommitDiff, CommitInfo, RefLabel, Repo};
+use crate::git::{CommitDetail, CommitDiff, CommitInfo, RefLabel, Repo, Toward};
 use crate::prompt::{self, Scope};
 use crate::highlight::{Highlighter, Styled};
 use crate::session::Session;
@@ -73,6 +73,8 @@ fn motion(key: KeyEvent, ctrl: bool, height: usize) -> Option<isize> {
 
 const REFRESH_EVERY: Duration = Duration::from_secs(2);
 const FLASH_FOR: Duration = Duration::from_millis(1500);
+/// Lines of context one press of `<` or `>` adds to a hunk.
+const EXPAND_BY: u32 = 10;
 const EXPLAIN_COMMIT: &str = "Explain this commit: what it changes, why, and what a reviewer should check.";
 const EXPLAIN_HUNK: &str = "Explain this hunk: what it does and why the commit needs it.";
 const EXPLAIN_LINES: &str = "Explain these lines: what they do and why the commit needs them.";
@@ -359,6 +361,42 @@ impl App {
         }
     }
 
+    /// Show `EXPAND_BY` more lines of context above or below the hunk under
+    /// the cursor, and put the cursor on the farthest of them so that the
+    /// next press widens the same hunk again.
+    fn expand_hunk(&mut self, toward: Toward) {
+        let Some((f, h)) = self.diff.lines.get(self.cursor).and_then(|l| Some((l.file, l.hunk?))) else {
+            self.status = "not in a hunk".into();
+            return;
+        };
+        let file = &self.diff.files[f];
+        let (oid, old) = (self.current_oid(), file.status == 'D');
+        let content = if old { self.repo.file_before(oid, &file.path) } else { self.repo.file_at(oid, &file.path) };
+        let Some(content) = content else {
+            self.status = format!("cannot read {}", file.path);
+            return;
+        };
+        let Some((at, k)) = self.diff.expand(f, h, toward, EXPAND_BY, &content, old) else {
+            let neighbour = match toward {
+                Toward::Above if h > 0 => "the previous hunk",
+                Toward::Above => "the start of the file",
+                Toward::Below if h + 1 < self.diff.files[f].hunks.len() => "the next hunk",
+                Toward::Below => "the end of the file",
+            };
+            self.status = format!("the hunk already reaches {neighbour}");
+            return;
+        };
+        let moved = |i: usize| if i >= at { i + k } else { i };
+        self.anchor = self.anchor.map(moved);
+        self.asked = self.asked.map(|(a, b)| (moved(a), moved(b)));
+        self.diff_view.top = moved(self.diff_view.top);
+        self.hunk_styles.remove(&(f, h));
+        self.cursor = match toward {
+            Toward::Above => at,
+            Toward::Below => at + k - 1,
+        };
+    }
+
     // ----- assistant -----
 
     /// Send a question about the commit on screen. `label` is what the chat
@@ -635,6 +673,8 @@ impl App {
                 let t = self.file_starts().rev().find(|s| *s < cur);
                 self.jump(t, "files");
             }
+            KeyCode::Char('<') => self.expand_hunk(Toward::Above),
+            KeyCode::Char('>') => self.expand_hunk(Toward::Below),
             KeyCode::Char('v') => {
                 self.anchor = if self.anchor.is_some() { None } else { Some(cur) };
                 self.asked = None;
@@ -658,7 +698,7 @@ impl App {
         let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
         match self.focus {
             Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
-            Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  {common}"),
+            Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more context  {common}"),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
             Focus::Chat => format!("j/k scroll  d symbol  e explain  {common}"),
             _ => format!("j/k scroll  e explain  {common}"),
@@ -731,6 +771,44 @@ pub(crate) mod tests {
         assert!(asked[2].contains("```diff\n@@ -1,3 +1,4 @@\n-int b;\n+long b;\n```"));
         assert!(asked[3].ends_with(&format!("{EXPLAIN_COMMIT}\n")));
         assert!(asked[4].ends_with(&format!("{EXPLAIN_COMMIT}\n")));
+    }
+
+    #[test]
+    fn angle_brackets_widen_the_hunk_under_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = git2::Repository::init(dir.path()).unwrap();
+        let old: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        std::fs::write(dir.path().join("f.txt"), old.join("\n") + "\n").unwrap();
+        commit(&git, "first\n");
+        let mut new = old.clone();
+        new[14] = "changed".into();
+        std::fs::write(dir.path().join("f.txt"), new.join("\n") + "\n").unwrap();
+        commit(&git, "second\n");
+        let mut app = App::new(Repo::open(dir.path()).unwrap(), Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.focus = Focus::Diff;
+        let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+
+        let changed = app.diff.lines.iter().position(|l| l.text == "changed").unwrap();
+        app.cursor = changed;
+        app.anchor = Some(changed);
+        press(&mut app, '<');
+        // The cursor is on the farthest new line, the selection followed its line.
+        assert_eq!(app.diff.lines[app.cursor].text, "line 2");
+        assert_eq!(app.diff.lines[app.anchor.unwrap()].text, "changed");
+        press(&mut app, '<');
+        assert_eq!(app.diff.lines[app.cursor].text, "line 1");
+        press(&mut app, '<');
+        assert_eq!(app.status, "the hunk already reaches the start of the file");
+
+        press(&mut app, '>');
+        assert_eq!(app.diff.lines[app.cursor].text, "line 28");
+        press(&mut app, '>');
+        assert_eq!(app.diff.lines[app.cursor].text, "line 30");
+        assert_eq!(app.diff.lines.iter().filter(|l| l.hunk.is_some()).count(), 1 + 30 + 1);
+
+        app.cursor = 0;
+        press(&mut app, '>');
+        assert_eq!(app.status, "not in a hunk");
     }
 
     #[test]

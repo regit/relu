@@ -93,6 +93,42 @@ pub struct Hunk {
     pub start: usize,
     /// One past the last line of the hunk.
     pub end: usize,
+    /// Lines of the old file the hunk covers.
+    pub old: Span,
+    /// Lines of the new file the hunk covers.
+    pub new: Span,
+}
+
+/// A run of lines in one version of a file: `start` is 1-based, and an
+/// empty run sits before line `start`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl Span {
+    /// From the numbers of a hunk header, where an empty run is given by the
+    /// line before it.
+    fn from_header(start: u32, len: u32) -> Self {
+        Self { start: if len == 0 { start + 1 } else { start }, len }
+    }
+
+    fn header(self) -> String {
+        let start = if self.len == 0 { self.start - 1 } else { self.start };
+        format!("{start},{}", self.len)
+    }
+
+    fn end(self) -> u32 {
+        self.start + self.len
+    }
+}
+
+/// Which way to widen a hunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Above,
+    Below,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +155,89 @@ impl CommitDiff {
     /// The whole diff as unified patch text.
     pub fn patch_text(&self) -> String {
         self.range_text(0, self.lines.len())
+    }
+
+    /// Add up to `count` lines of context to hunk `h` of file `f`, above or
+    /// below it, taken from `content`: the file as it is in the new version,
+    /// or in the old one when `old` is set (a deleted file). The hunk does
+    /// not grow past the file's ends nor into its neighbours. Returns where
+    /// the lines were inserted in `lines` and how many, None if none were.
+    pub fn expand(&mut self, f: usize, h: usize, toward: Toward, count: u32, content: &str, old: bool) -> Option<(usize, usize)> {
+        let file = &self.files[f];
+        let side = |hunk: &Hunk| if old { hunk.old } else { hunk.new };
+        let hunk = &file.hunks[h];
+        let this = side(hunk);
+        // Line numbers to read, in the version given, and where they go.
+        let (from, to, at) = match toward {
+            Toward::Above => {
+                let floor = h.checked_sub(1).map_or(1, |p| side(&file.hunks[p]).end());
+                (this.start.saturating_sub(count).max(floor), this.start, hunk.start + 1)
+            }
+            Toward::Below => {
+                let lines = content.lines().count() as u32;
+                let ceiling = file.hunks.get(h + 1).map_or(lines + 1, |n| side(n).start);
+                (this.end(), (this.end() + count).min(ceiling), hunk.end)
+            }
+        };
+        if from >= to {
+            return None;
+        }
+        let k = (to - from) as usize;
+        // Context lines are the same in both versions, at a fixed offset
+        // from each other on either side of the hunk.
+        let (o, n) = (hunk.old, hunk.new);
+        let (o_at, n_at) = match toward {
+            Toward::Above => (i64::from(o.start), i64::from(n.start)),
+            Toward::Below => (i64::from(o.end()), i64::from(n.end())),
+        };
+        let shift = if old { n_at - o_at } else { o_at - n_at };
+        let other = |no: u32| u32::try_from(i64::from(no) + shift).ok();
+        let added: Vec<DiffLine> = content
+            .lines()
+            .skip(from as usize - 1)
+            .take(k)
+            .zip(from..)
+            .map(|(text, no)| DiffLine {
+                kind: LineKind::Context,
+                text: text.to_string(),
+                file: f,
+                hunk: Some(h),
+                old_no: if old { Some(no) } else { other(no) },
+                new_no: if old { other(no) } else { Some(no) },
+            })
+            .collect();
+        if added.len() != k {
+            return None;
+        }
+        self.lines.splice(at..at, added);
+
+        // Every index at or past the insertion point moves down.
+        for file in &mut self.files {
+            if file.start >= at {
+                file.start += k;
+            }
+            for hunk in &mut file.hunks {
+                if hunk.start >= at {
+                    hunk.start += k;
+                }
+                if hunk.end >= at {
+                    hunk.end += k;
+                }
+            }
+        }
+        let hunk = &mut self.files[f].hunks[h];
+        for span in [&mut hunk.old, &mut hunk.new] {
+            if toward == Toward::Above {
+                span.start -= k as u32;
+            }
+            span.len += k as u32;
+        }
+        let (old_span, new_span, header) = (hunk.old, hunk.new, hunk.start);
+        let header = &mut self.lines[header].text;
+        // Keep what follows the ranges: the enclosing function, if any.
+        let tail = header.get(2..).and_then(|t| t.find("@@")).map_or(String::new(), |i| header[i + 4..].to_string());
+        *header = format!("@@ -{} +{} @@{tail}", old_span.header(), new_span.header());
+        Some((at, k))
     }
 
     /// Patch text of lines `start..end`.
@@ -234,6 +353,11 @@ impl Repo {
             .collect()
     }
 
+    /// Content of the file at `path` as of the first parent of commit `oid`.
+    pub fn file_before(&self, oid: Oid, path: &str) -> Option<String> {
+        self.file_at(self.repo.find_commit(oid).ok()?.parent_id(0).ok()?, path)
+    }
+
     /// Content of the file at `path` as of commit `oid`.
     pub fn file_at(&self, oid: Oid, path: &str) -> Option<String> {
         let tree = self.repo.find_commit(oid).ok()?.tree().ok()?;
@@ -327,7 +451,7 @@ impl Repo {
         diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
 
         let mut out = CommitDiff::default();
-        diff.print(DiffFormat::Patch, |delta, _hunk, line| {
+        diff.print(DiffFormat::Patch, |delta, diff_hunk, line| {
             let text = String::from_utf8_lossy(line.content());
             let origin = line.origin();
             if origin == 'F' {
@@ -354,7 +478,10 @@ impl Repo {
             let (kind, hunk) = match origin {
                 'F' => (LineKind::FileHeader, None),
                 'H' => {
-                    f.hunks.push(Hunk { start: at, end: at });
+                    let (old, new) = diff_hunk.map_or_else(Default::default, |h| {
+                        (Span::from_header(h.old_start(), h.old_lines()), Span::from_header(h.new_start(), h.new_lines()))
+                    });
+                    f.hunks.push(Hunk { start: at, end: at, old, new });
                     (LineKind::HunkHeader, Some(f.hunks.len() - 1))
                 }
                 '+' => (LineKind::Add, f.hunks.len().checked_sub(1)),
@@ -554,6 +681,67 @@ pub(crate) mod tests {
         assert_eq!((added.new_no, added.old_no, added.hunk), (Some(2), None, Some(0)));
         assert_eq!(d.lines[a.start].text, "diff --git a/a.c b/a.c");
         assert_eq!(d.files[1].start, h.end);
+    }
+
+    #[test]
+    fn hunks_widen_up_to_the_file_ends_and_their_neighbours() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Repository::init(dir.path()).unwrap();
+        let old: Vec<String> = (1..=40).map(|i| format!("line {i}")).collect();
+        fs::write(dir.path().join("f.txt"), old.join("\n") + "\n").unwrap();
+        commit(&git, "first\n");
+        // Line 15 becomes two lines; line 35 changes.
+        let mut new = old.clone();
+        new[34] = "changed 35".into();
+        new.splice(14..15, ["new 15a".to_string(), "new 15b".to_string()]);
+        fs::write(dir.path().join("f.txt"), new.join("\n") + "\n").unwrap();
+        let oid = commit(&git, "second\n");
+        let repo = Repo::open(dir.path()).unwrap();
+        let mut d = repo.diff(oid).unwrap();
+        let content = repo.file_at(oid, "f.txt").unwrap();
+        let hunks = |d: &CommitDiff| d.files[0].hunks.iter().map(|h| (h.old, h.new)).collect::<Vec<_>>();
+        let span = |start, len| Span { start, len };
+        assert_eq!(hunks(&d), [(span(12, 7), span(12, 8)), (span(32, 7), span(33, 7))]);
+
+        // Above the first hunk: 10 lines, then the last one to the top.
+        let header = d.files[0].hunks[0].start;
+        assert_eq!(d.expand(0, 0, Toward::Above, 10, &content, false), Some((header + 1, 10)));
+        assert_eq!(d.lines[header + 1].text, "line 2");
+        assert_eq!((d.lines[header + 1].old_no, d.lines[header + 1].new_no), (Some(2), Some(2)));
+        assert_eq!(d.lines[header].text, "@@ -2,17 +2,18 @@ line 11", "the function context is kept");
+        assert_eq!(d.expand(0, 0, Toward::Above, 10, &content, false), Some((header + 1, 1)));
+        assert_eq!(d.expand(0, 0, Toward::Above, 10, &content, false), None);
+
+        // Below the first hunk, the gap to the second one closes.
+        let end = d.files[0].hunks[0].end;
+        assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, false), Some((end, 10)));
+        assert_eq!((d.lines[end].text.as_str(), d.lines[end].old_no, d.lines[end].new_no), ("line 19", Some(19), Some(20)));
+        assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, false), Some((end + 10, 3)));
+        assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, false), None);
+        assert_eq!(d.expand(0, 1, Toward::Above, 10, &content, false), None);
+        assert_eq!(hunks(&d), [(span(1, 31), span(1, 32)), (span(32, 7), span(33, 7))]);
+        // The second hunk moved along, and stops at the end of the file.
+        let second = d.files[0].hunks[1].clone();
+        assert_eq!(d.lines[second.start].kind, LineKind::HunkHeader);
+        assert_eq!(d.expand(0, 1, Toward::Below, 10, &content, false), Some((second.end, 2)));
+        assert_eq!(d.lines[second.end + 1].text, "line 40");
+        assert!(d.lines[second.start].text.starts_with("@@ -32,9 +33,9 @@"));
+        assert_eq!(d.expand(0, 1, Toward::Below, 10, &content, false), None);
+    }
+
+    #[test]
+    fn deleted_files_widen_from_the_old_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Repository::init(dir.path()).unwrap();
+        fs::write(dir.path().join("f.txt"), "a\nb\n").unwrap();
+        commit(&git, "first\n");
+        fs::remove_file(dir.path().join("f.txt")).unwrap();
+        let oid = commit(&git, "second\n");
+        let repo = Repo::open(dir.path()).unwrap();
+        let mut d = repo.diff(oid).unwrap();
+        let content = repo.file_before(oid, "f.txt").unwrap();
+        assert_eq!(d.files[0].hunks[0].new, Span { start: 1, len: 0 });
+        assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, true), None, "the whole file is in the hunk");
     }
 
     #[test]

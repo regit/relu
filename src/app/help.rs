@@ -116,6 +116,7 @@ impl App {
                     ("g/G", "top / bottom"),
                     ("[ / ]", "previous / next hunk"),
                     ("{ / }", "previous / next file"),
+                    ("< / >", "show more lines above / below the hunk"),
                     ("h/l  ←/→", "scroll sideways"),
                     ("v", "start selecting lines"),
                     ("d", "look up a symbol of the line under the cursor"),

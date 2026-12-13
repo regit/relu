@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-13
+
+### Added
+
+- `<` and `>` in the diff show 10 more lines of context above or below the
+  hunk under the cursor, taken from the file as it is in the commit. Press
+  again to widen further; a hunk stops at the file's ends and at its
+  neighbouring hunks. The cursor lands on the farthest new line, and the
+  lines are part of the hunk for `e` and `a`.
+
 ## [0.12.0] - 2026-12-12
 
 ### Added
