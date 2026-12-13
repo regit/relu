@@ -4,16 +4,15 @@ A tig-like terminal tool to review git history commit by commit, with Claude
 at hand to explain a commit, a hunk, or any lines you select in the diff.
 *Relu* is French for "proofread".
 
-```
-┌ Commits 3/30  2 new ──┬ Diff: src/log-tlsstore.c (1/1) ───────┐
-│*49b59295ba log-pcap:… │ @@ -493,6 +494,35 @@ static …          │
-│ 54559a2060 tls-store… │ +static void LogTlsStoreLandlock…     │
-├ Message ──────────────┤ +{                                    │
-│ tls-store: implement  ├ Claude ───────────────────────────────┤
-│ landlock enabler      │ > [src/log-tlsstore.c:500-503] Why …  │
-│ …                     │ Because LogTlsStoreLogInitCtx treats… │
-└───────────────────────┴───────────────────────────────────────┘
-```
+![relu reviewing a patch series, with Claude explaining selected lines](docs/screenshot.png)
+
+On the left, the commits to review (`*` marks the ones that arrived while
+relu was running, `[HEAD]` and `{origin/main}` where the branches are) and the
+message of the selected one. On the right, its diff with lines selected, and
+Claude explaining them.
+
+Beyond explaining, Claude can change the code: the fix lands as a new commit
+right after the one under review, ready to be reviewed and squashed in.
 
 ## Usage
 
