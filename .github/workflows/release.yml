@@ -112,8 +112,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
+      - name: Is this version already on crates.io?
+        id: published
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          status=$(curl -s -o /dev/null -w '%{http_code}' -A "relu release workflow (github.com/regit/relu)" \
+            "https://crates.io/api/v1/crates/relu-review/$version")
+          if [ "$status" = 200 ]; then
+            echo "::notice::relu-review $version is already on crates.io: not publishing it again"
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.published.outputs.done != 'true'
         id: auth
       - run: cargo publish --locked
+        if: steps.published.outputs.done != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
