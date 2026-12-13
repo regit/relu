@@ -221,7 +221,12 @@ impl App {
                 .into_iter()
                 .map(|(name, byte)| Candidate {
                     name,
-                    at: place.map(|(path, line, rev)| Place { path: path.into(), line, col: utf16_col(text, byte), rev }),
+                    at: place.map(|(path, line, rev)| Place {
+                        path: path.into(),
+                        line,
+                        col: utf16_col(text, byte),
+                        rev,
+                    }),
                 })
                 .collect()
         };
@@ -265,7 +270,10 @@ impl App {
 
     /// True while a language server owes an answer to a peek on screen.
     pub fn lookup_pending(&self) -> bool {
-        self.lookup.stack.iter().any(|s| matches!(s, Screen::Peek(p) if p.pending.is_some() || p.refs_pending.is_some()))
+        self.lookup
+            .stack
+            .iter()
+            .any(|s| matches!(s, Screen::Peek(p) if p.pending.is_some() || p.refs_pending.is_some()))
     }
 
     /// The file whose language tells which server to ask about a symbol
@@ -445,8 +453,12 @@ impl App {
             return Some("press the letter of the symbol to look up, any other key to cancel".into());
         }
         Some(match self.lookup.stack.last()? {
-            Screen::Peek(peek) if peek.show_refs => "j/k choose  Enter open file  r back to the definition  q/Esc back".into(),
-            Screen::Peek(_) => "j/k scroll  r references  Tab next definition  Enter open file  e ask Claude  q/Esc back".into(),
+            Screen::Peek(peek) if peek.show_refs => {
+                "j/k choose  Enter open file  r back to the definition  q/Esc back".into()
+            }
+            Screen::Peek(_) => {
+                "j/k scroll  r references  Tab next definition  Enter open file  e ask Claude  q/Esc back".into()
+            }
             Screen::File(_) => "j/k move  h/l scroll  d look up a symbol of this line  q/Esc back".into(),
         })
     }
@@ -528,7 +540,8 @@ impl App {
 
     /// Merge the uses a language server knows into the references of a peek.
     fn apply_references(&mut self, answer: Answer) -> bool {
-        let position = self.lookup.stack.iter().position(|s| matches!(s, Screen::Peek(p) if p.refs_job == Some(answer.id)));
+        let position =
+            self.lookup.stack.iter().position(|s| matches!(s, Screen::Peek(p) if p.refs_job == Some(answer.id)));
         let Some(position) = position else {
             return false;
         };
@@ -568,8 +581,10 @@ impl App {
                 // Keep the lines only the text search saw: the server may not
                 // have indexed every file. They stay marked as unconfirmed.
                 let found = peek.refs.take().unwrap_or_default();
-                let extra: Vec<Reference> =
-                    found.into_iter().filter(|r| !confirmed.iter().any(|c| c.path == r.path && c.line == r.line)).collect();
+                let extra: Vec<Reference> = found
+                    .into_iter()
+                    .filter(|r| !confirmed.iter().any(|c| c.path == r.path && c.line == r.line))
+                    .collect();
                 peek.refs_source = if extra.is_empty() { server.into() } else { format!("{server} and text search") };
                 confirmed.extend(extra);
                 confirmed.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
@@ -655,7 +670,8 @@ mod tests {
     fn several_candidates_are_picked_by_letter() {
         let dir = tempfile::tempdir().unwrap();
         let git = git2::Repository::init(dir.path()).unwrap();
-        std::fs::write(dir.path().join("a.c"), "int Use(void)\n{\n    return First(second_arg, Third());\n}\n").unwrap();
+        std::fs::write(dir.path().join("a.c"), "int Use(void)\n{\n    return First(second_arg, Third());\n}\n")
+            .unwrap();
         commit(&git, "code\n");
         let mut app = App::new(Repo::open(dir.path()).unwrap(), Vec::new(), Box::new(NoAssistant)).unwrap();
         let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));

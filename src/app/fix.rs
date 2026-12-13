@@ -53,9 +53,10 @@ impl App {
         }
         let Some(detail) = &self.detail else { return };
         let base = self.current_oid();
-        let prepared = self.repo.commits_after(base).and_then(|todo| {
-            Ok((todo, self.repo.head_oid()?, self.repo.worktree_at(base)?))
-        });
+        let prepared = self
+            .repo
+            .commits_after(base)
+            .and_then(|todo| Ok((todo, self.repo.head_oid()?, self.repo.worktree_at(base)?)));
         let (todo, head, worktree) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {

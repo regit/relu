@@ -299,7 +299,11 @@ mod tests {
     }
 
     fn span<'a>(lines: &'a [Line], content: &str) -> &'a Span<'a> {
-        lines.iter().flat_map(|l| &l.spans).find(|s| s.content == content).unwrap_or_else(|| panic!("no span {content:?}"))
+        lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == content)
+            .unwrap_or_else(|| panic!("no span {content:?}"))
     }
 
     #[test]

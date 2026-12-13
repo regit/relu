@@ -180,9 +180,8 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             .collect(),
         Some("result") => {
             let failed = v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success";
-            let error = failed.then(|| {
-                v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("request failed").to_string()
-            });
+            let error =
+                failed.then(|| v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("request failed").to_string());
             vec![Event::Done { error }]
         }
         _ => Vec::new(),
@@ -192,10 +191,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
 fn describe_tool(block: &Value) -> String {
     let name = block["name"].as_str().unwrap_or("tool");
     let input = &block["input"];
-    let arg = ["file_path", "command", "pattern", "path"]
-        .iter()
-        .find_map(|k| input[*k].as_str())
-        .unwrap_or("");
+    let arg = ["file_path", "command", "pattern", "path"].iter().find_map(|k| input[*k].as_str()).unwrap_or("");
     format!("{name} {arg}").trim().to_string()
 }
 

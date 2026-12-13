@@ -13,9 +13,9 @@ use anyhow::{Context, Result, bail};
 use git2::{DiffFindOptions, DiffFormat, Oid, Repository};
 
 mod rewrite;
-pub use rewrite::{Picked, Worktree};
 #[cfg(test)]
 pub(crate) use rewrite::tests as rewrite_tests;
+pub use rewrite::{Picked, Worktree};
 
 pub struct Repo {
     repo: Repository,
@@ -186,7 +186,15 @@ impl CommitDiff {
     /// or in the old one when `old` is set (a deleted file). The hunk does
     /// not grow past the file's ends nor into its neighbours. Returns where
     /// the lines were inserted in `lines` and how many, None if none were.
-    pub fn expand(&mut self, f: usize, h: usize, toward: Toward, count: u32, content: &str, old: bool) -> Option<(usize, usize)> {
+    pub fn expand(
+        &mut self,
+        f: usize,
+        h: usize,
+        toward: Toward,
+        count: u32,
+        content: &str,
+        old: bool,
+    ) -> Option<(usize, usize)> {
         let file = &self.files[f];
         let side = |hunk: &Hunk| if old { hunk.old } else { hunk.new };
         let hunk = &file.hunks[h];
@@ -314,8 +322,8 @@ impl CommitDiff {
 
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
-        let repo = Repository::discover(path)
-            .with_context(|| format!("no git repository found at {}", path.display()))?;
+        let repo =
+            Repository::discover(path).with_context(|| format!("no git repository found at {}", path.display()))?;
         let workdir = repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf();
         Ok(Self { repo, workdir })
     }
@@ -389,12 +397,18 @@ impl Repo {
     /// Returns one label per fork commit, naming the branches concerned.
     pub fn base_labels(&self, tip: Oid) -> HashMap<Oid, RefLabel> {
         let mut candidates = vec!["refs/heads/main".to_string(), "refs/heads/master".to_string()];
-        for remote in self.repo.remotes().iter().flat_map(|r| r.iter().flatten().flatten().map(str::to_string).collect::<Vec<_>>()) {
+        for remote in self
+            .repo
+            .remotes()
+            .iter()
+            .flat_map(|r| r.iter().flatten().flatten().map(str::to_string).collect::<Vec<_>>())
+        {
             for branch in ["HEAD", "main", "master"] {
                 candidates.push(format!("refs/remotes/{remote}/{branch}"));
             }
         }
-        let upstream = self.repo.head().ok().filter(|h| h.is_branch()).and_then(|h| git2::Branch::wrap(h).upstream().ok());
+        let upstream =
+            self.repo.head().ok().filter(|h| h.is_branch()).and_then(|h| git2::Branch::wrap(h).upstream().ok());
         candidates.extend(upstream.map(|u| String::from_utf8_lossy(u.get().name_bytes()).into_owned()));
 
         let mut names: HashMap<Oid, Vec<String>> = HashMap::new();
@@ -411,7 +425,8 @@ impl Repo {
                 continue;
             }
             let full = String::from_utf8_lossy(r.name_bytes()).into_owned();
-            let name = full.strip_prefix("refs/remotes/").or(full.strip_prefix("refs/heads/")).unwrap_or(&full).to_string();
+            let name =
+                full.strip_prefix("refs/remotes/").or(full.strip_prefix("refs/heads/")).unwrap_or(&full).to_string();
             let list = names.entry(base).or_default();
             if !list.contains(&name) {
                 list.push(name);
@@ -552,7 +567,10 @@ impl Repo {
                 'F' => (LineKind::FileHeader, None),
                 'H' => {
                     let (old, new) = diff_hunk.map_or_else(Default::default, |h| {
-                        (Span::from_header(h.old_start(), h.old_lines()), Span::from_header(h.new_start(), h.new_lines()))
+                        (
+                            Span::from_header(h.old_start(), h.old_lines()),
+                            Span::from_header(h.new_start(), h.new_lines()),
+                        )
                     });
                     f.hunks.push(Hunk { start: at, end: at, old, new, added_above: 0, added_below: 0 });
                     (LineKind::HunkHeader, Some(f.hunks.len() - 1))
@@ -631,13 +649,7 @@ fn format_time(secs: i64, offset_min: i32) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     let sign = if offset_min < 0 { '-' } else { '+' };
     let off = offset_min.abs();
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02} {sign}{:02}{:02}",
-        rem / 3600,
-        rem % 3600 / 60,
-        off / 60,
-        off % 60
-    )
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} {sign}{:02}{:02}", rem / 3600, rem % 3600 / 60, off / 60, off % 60)
 }
 
 #[cfg(test)]
@@ -788,7 +800,10 @@ pub(crate) mod tests {
         // Below the first hunk, the gap to the second one closes.
         let end = d.files[0].hunks[0].end;
         assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, false), Some((end, 10)));
-        assert_eq!((d.lines[end].text.as_str(), d.lines[end].old_no, d.lines[end].new_no), ("line 19", Some(19), Some(20)));
+        assert_eq!(
+            (d.lines[end].text.as_str(), d.lines[end].old_no, d.lines[end].new_no),
+            ("line 19", Some(19), Some(20))
+        );
         assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, false), Some((end + 10, 3)));
         assert_eq!(d.expand(0, 0, Toward::Below, 10, &content, false), None);
         assert_eq!(d.expand(0, 1, Toward::Above, 10, &content, false), None);
@@ -809,9 +824,15 @@ pub(crate) mod tests {
         let first = d.files[0].hunks[0].clone();
         assert_eq!(d.shrink(0, 0, Toward::Below, 13), Some((first.end - 13, 13)));
         assert_eq!(d.shrink(0, 0, Toward::Above, 11), Some((first.start + 1, 11)));
-        assert_eq!(d.lines.iter().map(DiffLine::patch_text).collect::<Vec<_>>(), fresh.lines.iter().map(DiffLine::patch_text).collect::<Vec<_>>());
+        assert_eq!(
+            d.lines.iter().map(DiffLine::patch_text).collect::<Vec<_>>(),
+            fresh.lines.iter().map(DiffLine::patch_text).collect::<Vec<_>>()
+        );
         assert_eq!(hunks(&d), hunks(&fresh));
-        assert_eq!((d.files[0].hunks[1].start, d.files[0].hunks[1].end), (fresh.files[0].hunks[1].start, fresh.files[0].hunks[1].end));
+        assert_eq!(
+            (d.files[0].hunks[1].start, d.files[0].hunks[1].end),
+            (fresh.files[0].hunks[1].start, fresh.files[0].hunks[1].end)
+        );
     }
 
     #[test]

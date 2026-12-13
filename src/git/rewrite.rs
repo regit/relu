@@ -210,7 +210,11 @@ pub(crate) mod tests {
         config.set_str("user.name", "Ada").unwrap();
         config.set_str("user.email", "ada@example.org").unwrap();
         let mut ids = Vec::new();
-        for (text, msg) in [("a\n1\n2\nb\n3\n4\nc\n", "one\n"), ("a\n1\n2\nB\n3\n4\nc\n", "two\n"), ("a\n1\n2\nB\n3\n4\nC\n", "three\n")] {
+        for (text, msg) in [
+            ("a\n1\n2\nb\n3\n4\nc\n", "one\n"),
+            ("a\n1\n2\nB\n3\n4\nc\n", "two\n"),
+            ("a\n1\n2\nB\n3\n4\nC\n", "three\n"),
+        ] {
             fs::write(dir.path().join("f.txt"), text).unwrap();
             ids.push(commit(&git, msg));
         }

@@ -163,7 +163,9 @@ mod tests {
     #[test]
     fn file_types_are_found_by_extension_name_or_template_suffix() {
         let h = Highlighter::new();
-        for path in ["src/a.c", "rust/src/lib.rs", "Cargo.toml", "Makefile", "Makefile.am", "flake.nix", "a.yaml", "x.py"] {
+        for path in
+            ["src/a.c", "rust/src/lib.rs", "Cargo.toml", "Makefile", "Makefile.am", "flake.nix", "a.yaml", "x.py"]
+        {
             assert!(h.syntax_for_path(path).is_some(), "{path}");
         }
         assert!(h.syntax_for_path("LICENSE.unknown-ext").is_none());

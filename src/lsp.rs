@@ -136,7 +136,8 @@ fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<A
             query = newer;
         }
         let (id, references) = (query.id, query.references);
-        let reply = |progress, hover, locations, error| Answer { id, server, progress, hover, locations, error, references };
+        let reply =
+            |progress, hover, locations, error| Answer { id, server, progress, hover, locations, error, references };
         if connection.is_none() && unusable.is_none() {
             let _ = answers.send(reply(Some(format!("starting {}", server.name())), None, Vec::new(), None));
             match Connection::start(server, root) {
@@ -469,7 +470,8 @@ fn location(uri: &Value, range: &Value, document: Option<&str>) -> Option<Locati
 fn locations_of(result: &Value, document: Option<&str>) -> Vec<Location> {
     let one = |v: &Value| {
         location(&v["uri"], &v["range"], document).or_else(|| {
-            let range = if v["targetSelectionRange"].is_null() { &v["targetRange"] } else { &v["targetSelectionRange"] };
+            let range =
+                if v["targetSelectionRange"].is_null() { &v["targetRange"] } else { &v["targetSelectionRange"] };
             location(&v["targetUri"], range, document)
         })
     };
@@ -540,10 +542,13 @@ mod tests {
 
     #[test]
     fn workspace_symbols_are_matched_by_exact_name() {
-        let symbol = |name: &str, line: u64| {
-            json!({ "name": name, "kind": 12, "location": { "uri": "file:///r/a.rs", "range": { "start": { "line": line, "character": 0 } } } })
-        };
-        let result = json!([symbol("add_one_more", 1), symbol("add_one", 2), symbol("util::add_one", 3), symbol("add_one()", 4)]);
+        let symbol = |name: &str, line: u64| json!({ "name": name, "kind": 12, "location": { "uri": "file:///r/a.rs", "range": { "start": { "line": line, "character": 0 } } } });
+        let result = json!([
+            symbol("add_one_more", 1),
+            symbol("add_one", 2),
+            symbol("util::add_one", 3),
+            symbol("add_one()", 4)
+        ]);
         let lines: Vec<usize> = symbol_locations(&result, "add_one").iter().map(|l| l.line).collect();
         assert_eq!(lines, [2, 3, 4]);
     }

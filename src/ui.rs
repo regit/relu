@@ -10,10 +10,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::app::{App, Focus};
-use crate::session::Session;
 use crate::git::{LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
 use crate::markdown;
+use crate::session::Session;
 use crate::text::{expand_tabs, wrap};
 use unicode_width::UnicodeWidthStr;
 
@@ -28,10 +28,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         // Wide enough for a 72-column commit message when the terminal allows it.
         let left_width = (main.width * 2 / 5).min(76);
-        let [left, right] =
-            Layout::horizontal([Constraint::Length(left_width), Constraint::Min(1)]).areas(main);
-        let [commits, message] =
-            Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(left);
+        let [left, right] = Layout::horizontal([Constraint::Length(left_width), Constraint::Min(1)]).areas(main);
+        let [commits, message] = Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(left);
         draw_pane(f, app, Focus::Commits, commits);
         draw_pane(f, app, Focus::Message, message);
         draw_right(f, app, right);
@@ -97,9 +95,10 @@ fn label_spans(labels: &[RefLabel]) -> Vec<Span<'static>> {
             RefKind::Branch => (format!("[{}]", l.name), Style::new().fg(Color::Green)),
             RefKind::Tag => (format!("<{}>", l.name), Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
             RefKind::Remote => (format!("{{{}}}", l.name), Style::new().fg(Color::Magenta)),
-            RefKind::Base => {
-                (format!("(base: {})", l.name), Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD))
-            }
+            RefKind::Base => (
+                format!("(base: {})", l.name),
+                Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD),
+            ),
         };
         spans.push(Span::styled(text, style));
         spans.push(Span::raw(" "));
@@ -168,7 +167,10 @@ fn draw_message(f: &mut Frame, app: &mut App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     if let Some(d) = &app.detail {
         let label = Style::new().fg(Color::DarkGray);
-        lines.push(Line::from(vec![Span::styled("commit ", label), Span::styled(d.sha.clone(), Style::new().fg(Color::Cyan))]));
+        lines.push(Line::from(vec![
+            Span::styled("commit ", label),
+            Span::styled(d.sha.clone(), Style::new().fg(Color::Cyan)),
+        ]));
         lines.push(Line::from(vec![Span::styled("Author ", label), Span::raw(d.author.clone())]));
         lines.push(Line::from(vec![Span::styled("Date   ", label), Span::raw(d.date.clone())]));
         if let Some(labels) = app.labels.get(&app.commits[app.selected]) {
@@ -210,9 +212,19 @@ struct Tints {
 
 fn tints(light: bool) -> Tints {
     if light {
-        Tints { added: Color::Indexed(194), removed: Color::Indexed(224), selected: Color::Indexed(153), cursor: Color::Indexed(252) }
+        Tints {
+            added: Color::Indexed(194),
+            removed: Color::Indexed(224),
+            selected: Color::Indexed(153),
+            cursor: Color::Indexed(252),
+        }
     } else {
-        Tints { added: Color::Indexed(22), removed: Color::Indexed(52), selected: Color::Indexed(24), cursor: Color::Indexed(238) }
+        Tints {
+            added: Color::Indexed(22),
+            removed: Color::Indexed(52),
+            selected: Color::Indexed(24),
+            cursor: Color::Indexed(238),
+        }
     }
 }
 
@@ -319,10 +331,13 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
 fn chat_lines(session: Option<&Session>, width: usize, highlighter: Option<&Highlighter>) -> Vec<Line<'static>> {
     let dim = Style::new().fg(Color::DarkGray);
     let Some(session) = session.filter(|s| !s.turns.is_empty()) else {
-        return wrap("No conversation about this commit yet. Press e to have it explained, or a to ask a question.", width)
-            .into_iter()
-            .map(|l| Line::styled(l, dim))
-            .collect();
+        return wrap(
+            "No conversation about this commit yet. Press e to have it explained, or a to ask a question.",
+            width,
+        )
+        .into_iter()
+        .map(|l| Line::styled(l, dim))
+        .collect();
     };
     let mut lines = Vec::new();
     for turn in &session.turns {

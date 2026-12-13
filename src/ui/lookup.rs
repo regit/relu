@@ -46,7 +46,10 @@ fn draw_picker(f: &mut Frame, candidates: &[Candidate], area: Rect) {
         .zip('a'..='z')
         .map(|(c, key)| {
             Line::from(vec![
-                Span::styled(format!(" {key} "), Style::new().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!(" {key} "),
+                    Style::new().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(format!(" {}", c.name)),
             ])
         })
@@ -98,7 +101,8 @@ fn reference_lines(peek: &Peek, width: usize) -> Vec<Line<'static>> {
         summary.push_str(&format!("  ... {what}"));
     }
     let mut lines = vec![Line::styled(summary, dim), Line::raw("")];
-    let place_width = refs.iter().map(|r| r.path.width() + r.line.to_string().len() + 1).max().unwrap_or(0).min(width / 2);
+    let place_width =
+        refs.iter().map(|r| r.path.width() + r.line.to_string().len() + 1).max().unwrap_or(0).min(width / 2);
     for (i, r) in refs.iter().enumerate() {
         let chosen = i == peek.ref_chosen;
         let place = format!("{}:{}", r.path, r.line + 1);
@@ -149,7 +153,11 @@ fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> V
         let chosen = i == peek.chosen;
         let mut header = vec![Span::styled(
             format!("{} {}:{}", if chosen { "▶" } else { " " }, def.path, def.line + 1),
-            if chosen { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { Style::new().fg(Color::Yellow) },
+            if chosen {
+                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(Color::Yellow)
+            },
         )];
         let note = match (def.declaration, def.rev) {
             (true, _) => "  declaration",
@@ -163,7 +171,8 @@ fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> V
         let styles = highlighter.and_then(|h| h.file(&def.path, &expanded));
         for (j, text) in expanded.iter().enumerate() {
             let number = def.start + j;
-            let gutter = if number == def.line { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { dim };
+            let gutter =
+                if number == def.line { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { dim };
             let mut spans = vec![Span::styled(format!("{:>6} ", number + 1), gutter)];
             spans.extend(clip(code(styles.as_ref().map(|s| &s[j]), text), 0, width.saturating_sub(7)));
             lines.push(Line::from(spans));
@@ -219,7 +228,11 @@ fn draw_file(f: &mut Frame, file: &mut FileView, area: Rect, light: bool) {
     let mut lines = Vec::with_capacity(height);
     for (idx, text) in file.lines.iter().enumerate().skip(file.view.top).take(height) {
         let current = idx == file.cursor;
-        let gutter = if current { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { Style::new().fg(Color::DarkGray) };
+        let gutter = if current {
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(Color::DarkGray)
+        };
         let mut spans = vec![Span::styled(format!("{:>digits$} ", idx + 1), gutter)];
         let styles = file.styles.as_ref().map(|s| &s[idx]);
         spans.extend(clip(code(styles, text), file.x, width.saturating_sub(digits + 1)));

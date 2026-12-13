@@ -59,7 +59,9 @@ impl App {
         self.focus = pane;
         let Some(row) = row else { return };
         match pane {
-            Focus::Commits if self.commits_view.top + row < self.commits.len() => self.select(self.commits_view.top + row),
+            Focus::Commits if self.commits_view.top + row < self.commits.len() => {
+                self.select(self.commits_view.top + row)
+            }
             Focus::Diff if self.diff_view.top + row < self.diff.lines.len() => self.cursor = self.diff_view.top + row,
             _ => {}
         }

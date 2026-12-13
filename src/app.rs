@@ -13,14 +13,14 @@ use ratatui::text::Line;
 
 use crate::assistant::{Assistant, Event, Request, Running};
 use crate::git::{CommitDetail, CommitDiff, CommitInfo, RefLabel, Repo, Toward};
-use crate::prompt::{self, Scope};
 use crate::highlight::{Highlighter, Styled};
+use crate::prompt::{self, Scope};
 use crate::session::Session;
 
-pub mod help;
-pub mod lookup;
 pub mod fix;
+pub mod help;
 pub mod line;
+pub mod lookup;
 pub mod mouse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,8 +821,12 @@ impl App {
         }
         let common = "a ask  f fix  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
         match self.focus {
-            Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
-            Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"),
+            Focus::Diff if self.anchor.is_some() => {
+                "j/k extend selection  e explain it  a ask about it  Esc drop selection".into()
+            }
+            Focus::Diff => format!(
+                "e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"
+            ),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
             Focus::Chat => format!("j/k scroll  d symbol  e explain  {common}"),
             _ => format!("j/k scroll  e explain  {common}"),

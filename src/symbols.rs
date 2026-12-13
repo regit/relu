@@ -14,10 +14,11 @@ use crate::git::Repo;
 /// Words that are never worth looking up.
 const KEYWORDS: &[&str] = &[
     "NULL", "TRUE", "FALSE", "None", "Some", "Self", "auto", "bool", "break", "case", "char", "class", "const",
-    "continue", "crate", "def", "default", "define", "defined", "double", "elif", "else", "endif", "enum", "extern", "false",
-    "float", "for", "goto", "ifdef", "ifndef", "impl", "import", "include", "inline", "int", "let", "long", "loop",
-    "match", "mod", "mut", "pub", "ref", "return", "self", "short", "signed", "sizeof", "static", "str", "struct",
-    "super", "switch", "true", "typedef", "union", "unsafe", "unsigned", "use", "void", "volatile", "where", "while",
+    "continue", "crate", "def", "default", "define", "defined", "double", "elif", "else", "endif", "enum", "extern",
+    "false", "float", "for", "goto", "ifdef", "ifndef", "impl", "import", "include", "inline", "int", "let", "long",
+    "loop", "match", "mod", "mut", "pub", "ref", "return", "self", "short", "signed", "sizeof", "static", "str",
+    "struct", "super", "switch", "true", "typedef", "union", "unsafe", "unsigned", "use", "void", "volatile", "where",
+    "while",
 ];
 
 /// The identifiers of a line of code, in order of appearance and without
@@ -112,7 +113,8 @@ fn snippet_range(lines: &[&str], line: usize) -> (usize, usize) {
         let trimmed = l.trim_end();
         let closed = opened && depth <= 0;
         // Without a body: a statement, or a macro until its last continued line.
-        let ended = !opened && (trimmed.ends_with(';') || (lines[line].trim_start().starts_with('#') && !trimmed.ends_with('\\')));
+        let ended = !opened
+            && (trimmed.ends_with(';') || (lines[line].trim_start().starts_with('#') && !trimmed.ends_with('\\')));
         if closed || ended {
             break;
         }
@@ -205,7 +207,10 @@ mod tests {
         let w = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
         w("a.h", "int AddOne(int v);\n#define LIMIT 3\ntypedef struct Ctx_ {\n    int n;\n} Ctx;\n");
         w("a.c", "/* AddOne is documented here */\nint AddOne(int v)\n{\n    return AddOne(v) + LIMIT;\n}\n");
-        w("lib.rs", "pub fn add_one(v: u32) -> u32 {\n    v + 1\n}\npub struct Ctx {\n    n: u32,\n}\nconst LIMIT: u32 = 3;\n");
+        w(
+            "lib.rs",
+            "pub fn add_one(v: u32) -> u32 {\n    v + 1\n}\npub struct Ctx {\n    n: u32,\n}\nconst LIMIT: u32 = 3;\n",
+        );
         let oid = commit(&git, "code\n");
         let repo = Repo::open(dir.path()).unwrap();
         let places = |name: &str| -> Vec<(String, usize, bool)> {

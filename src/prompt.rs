@@ -136,6 +136,9 @@ mod tests {
         assert!(p.contains("(a.c:2):\n\n```diff\n@@ -1,3 +1,4 @@\n-int b;\n+long b;\n```\n\nWhy long?\n"));
         assert_eq!(describe_lines(&diff, h + 2, h + 2), "a.c:2-2 (removed lines, old numbering)");
         assert_eq!(describe_lines(&diff, h + 1, h + 4), "a.c:1-3");
-        assert_eq!(describe_lines(&diff, 0, diff.lines.len() - 1), format!("{} lines across several files", diff.lines.len()));
+        assert_eq!(
+            describe_lines(&diff, 0, diff.lines.len() - 1),
+            format!("{} lines across several files", diff.lines.len())
+        );
     }
 }

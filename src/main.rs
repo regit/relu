@@ -114,7 +114,8 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell:
             execute!(std::io::stdout(), SetTitle(&title))?;
         }
         // Wake up often while an answer is streaming in.
-        let mut wait = Duration::from_millis(if app.busy() || app.flashing() || app.lookup_pending() { 40 } else { 250 });
+        let mut wait =
+            Duration::from_millis(if app.busy() || app.flashing() || app.lookup_pending() { 40 } else { 250 });
         // Handle every queued key before redrawing, so held keys stay responsive.
         while event::poll(wait)? {
             match event::read()? {
