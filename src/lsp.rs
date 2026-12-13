@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -100,33 +100,43 @@ pub struct Answer {
     pub references: bool,
 }
 
+/// How a connection to a server is made: by running it, or in tests by
+/// talking to a fake one.
+type Start = fn(Server, &Path) -> Result<Connection>;
+
 pub struct Lsp {
     root: PathBuf,
     workers: HashMap<Server, Sender<Query>>,
     tx: Sender<Answer>,
     pub answers: Receiver<Answer>,
+    start: Start,
 }
 
 impl Lsp {
     /// Nothing is started until the first query.
     pub fn new(root: &Path) -> Self {
+        Self::with_start(root, Connection::start)
+    }
+
+    pub(crate) fn with_start(root: &Path, start: Start) -> Self {
         let (tx, answers) = mpsc::channel();
-        Self { root: root.to_path_buf(), workers: HashMap::new(), tx, answers }
+        Self { root: root.to_path_buf(), workers: HashMap::new(), tx, answers, start }
     }
 
     /// Queue a query; its answer arrives on `answers`.
     pub fn ask(&mut self, server: Server, query: Query) {
+        let start = self.start;
         let worker = self.workers.entry(server).or_insert_with(|| {
             let (tx, queries) = mpsc::channel();
             let (root, answers) = (self.root.clone(), self.tx.clone());
-            thread::spawn(move || work(server, &root, queries, answers));
+            thread::spawn(move || work(server, &root, queries, answers, start));
             tx
         });
         let _ = worker.send(query);
     }
 }
 
-fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<Answer>) {
+fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<Answer>, start: Start) {
     let mut connection: Option<Connection> = None;
     // Why the server cannot be used, once known. It is not retried.
     let mut unusable: Option<String> = None;
@@ -140,7 +150,7 @@ fn work(server: Server, root: &Path, queries: Receiver<Query>, answers: Sender<A
             |progress, hover, locations, error| Answer { id, server, progress, hover, locations, error, references };
         if connection.is_none() && unusable.is_none() {
             let _ = answers.send(reply(Some(format!("starting {}", server.name())), None, Vec::new(), None));
-            match Connection::start(server, root) {
+            match start(server, root) {
                 Ok(c) => connection = Some(c),
                 Err(e) => unusable = Some(format!("{e:#}")),
             }
@@ -176,36 +186,57 @@ const MAX_RETRIES: usize = 15;
 const MAX_LOCATIONS: usize = 8;
 const MAX_REFERENCES: usize = 500;
 
-struct Connection {
+pub(crate) struct Connection {
     server: Server,
-    child: Child,
-    stdin: ChildStdin,
+    /// The server's process; None for a server that is not one (in tests).
+    child: Option<Child>,
+    stdin: Box<dyn Write + Send>,
     messages: Receiver<Value>,
     next_id: i64,
     /// Open documents: version and digest of the content last sent.
     open: HashMap<String, (i64, u64)>,
     started: Instant,
+    timeout: Duration,
+    warm_up: Duration,
+    retry_every: Duration,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
 impl Connection {
     fn start(server: Server, root: &Path) -> Result<Self> {
-        let mut child = Command::new(server.name())
+        Self::spawn(server, server.name(), root)
+    }
+
+    fn spawn(server: Server, program: &str, root: &Path) -> Result<Self> {
+        let mut child = Command::new(program)
             .args(server.arguments())
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .with_context(|| format!("cannot run {}", server.name()))?;
+            .with_context(|| format!("cannot run {program}"))?;
         let stdin = child.stdin.take().expect("piped stdin");
-        let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        Self::initialize(server, root, Some(child), Box::new(stdin), stdout)
+    }
+
+    /// Set up the connection to a server that reads `stdin` and writes `stdout`.
+    fn initialize(
+        server: Server,
+        root: &Path,
+        child: Option<Child>,
+        stdin: Box<dyn Write + Send>,
+        mut stdout: impl BufRead + Send + 'static,
+    ) -> Result<Self> {
         let (tx, messages) = mpsc::channel();
         thread::spawn(move || {
             while let Some(message) = read_message(&mut stdout) {
@@ -214,7 +245,18 @@ impl Connection {
                 }
             }
         });
-        let mut c = Self { server, child, stdin, messages, next_id: 0, open: HashMap::new(), started: Instant::now() };
+        let mut c = Self {
+            server,
+            child,
+            stdin,
+            messages,
+            next_id: 0,
+            open: HashMap::new(),
+            started: Instant::now(),
+            timeout: REQUEST_TIMEOUT,
+            warm_up: WARM_UP,
+            retry_every: RETRY_EVERY,
+        };
         let uri = to_uri(root);
         let reply = c.request(
             "initialize",
@@ -255,7 +297,7 @@ impl Connection {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let deadline = Instant::now() + self.timeout;
         loop {
             let message = match self.messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(m) => m,
@@ -316,12 +358,12 @@ impl Connection {
         let mut tries = 0;
         loop {
             let answer = ask(self)?;
-            if !empty(&answer) || self.started.elapsed() > WARM_UP || tries == MAX_RETRIES {
+            if !empty(&answer) || self.started.elapsed() >= self.warm_up || tries == MAX_RETRIES {
                 return Ok(answer);
             }
             tries += 1;
             progress(format!("{} is loading the project", self.server.name()));
-            thread::sleep(RETRY_EVERY);
+            thread::sleep(self.retry_every);
         }
     }
 
@@ -497,8 +539,275 @@ fn symbol_locations(result: &Value, name: &str) -> Vec<Location> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    use std::sync::{Arc, Mutex};
+
+    /// What a fake server received.
+    pub(crate) type Log = Arc<Mutex<Vec<Value>>>;
+
+    /// A language server in a thread, over pipes. `answer` gives the result
+    /// of each request, or None to hang up. Before answering `initialize`
+    /// it asks the client for its configuration, as rust-analyzer does.
+    pub(crate) fn fake(
+        server: Server,
+        root: &Path,
+        answer: impl Fn(&str, &Value) -> Option<Value> + Send + 'static,
+    ) -> (Result<Connection>, Log) {
+        let (from_client, to_server) = std::io::pipe().unwrap();
+        let (from_server, to_client) = std::io::pipe().unwrap();
+        let log = Log::default();
+        let seen = Arc::clone(&log);
+        thread::spawn(move || {
+            let mut input = BufReader::new(from_client);
+            let mut output = to_client;
+            let mut write = |m: Value| {
+                let body = m.to_string();
+                write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).is_ok()
+            };
+            while let Some(message) = read_message(&mut input) {
+                seen.lock().unwrap().push(message.clone());
+                let (Some(method), Some(id)) = (message["method"].as_str(), message.get("id")) else {
+                    continue;
+                };
+                if method == "initialize" {
+                    let ask =
+                        |id: &str, method: &str| json!({ "id": id, "method": method, "params": { "items": [{}, {}] } });
+                    write(ask("cfg", "workspace/configuration"));
+                    write(ask("prg", "window/workDoneProgress/create"));
+                    write(json!({ "method": "$/progress", "params": {} }));
+                    // An answer to nothing asked is ignored.
+                    write(json!({ "id": 999, "result": "stale" }));
+                }
+                let Some(result) = answer(method, &message["params"]) else { break };
+                if !write(json!({ "jsonrpc": "2.0", "id": id, "result": result })) {
+                    break;
+                }
+            }
+        });
+        let connection = Connection::initialize(server, root, None, Box::new(to_server), BufReader::new(from_server))
+            .map(|mut c| {
+                // No waiting for a server that does not load anything.
+                c.warm_up = Duration::ZERO;
+                c
+            });
+        (connection, log)
+    }
+
+    /// The messages of the log with this method.
+    pub(crate) fn sent(log: &Log, method: &str) -> Vec<Value> {
+        log.lock().unwrap().iter().filter(|m| m["method"] == method).cloned().collect()
+    }
+
+    fn range(line: u64, character: u64) -> Value {
+        json!({ "start": { "line": line, "character": character }, "end": { "line": line, "character": character + 1 } })
+    }
+
+    /// A server that knows one symbol, defined at line 1 of the document
+    /// it is asked about, and used at line 8.
+    fn knowing(method: &str, params: &Value) -> Option<Value> {
+        let uri = &params["textDocument"]["uri"];
+        Some(match method {
+            "initialize" => json!({ "capabilities": {} }),
+            "textDocument/hover" => json!({ "contents": { "kind": "markdown", "value": "Adds one." } }),
+            "textDocument/definition" => json!({ "uri": uri, "range": range(1, 4) }),
+            "textDocument/references" => json!([{ "uri": uri, "range": range(8, 11) }]),
+            _ => Value::Null,
+        })
+    }
+
+    fn document(root: &Path, text: &str) -> Document {
+        Document { path: root.join("a.c"), text: text.into(), line: 8, col: 11 }
+    }
+
+    fn query(at: Option<Document>, references: bool) -> Query {
+        Query { id: 1, name: "AddOne".into(), at, references }
+    }
+
+    #[test]
+    fn a_symbol_is_looked_up_at_its_position() {
+        let root = Path::new("/r");
+        let (connection, log) = fake(Server::Clangd, root, knowing);
+        let mut c = connection.unwrap();
+        // The server's own questions are answered: one null per item asked.
+        let answers: Vec<Value> = log.lock().unwrap().iter().filter(|m| m.get("method").is_none()).cloned().collect();
+        assert_eq!(answers[0], json!({ "jsonrpc": "2.0", "id": "cfg", "result": [null, null] }));
+        assert_eq!(answers[1]["result"], Value::Null);
+        assert_eq!(sent(&log, "initialized").len(), 1);
+
+        let (hover, locations) = c.look_up(&query(Some(document(root, "v1")), false), &|_| {}).unwrap();
+        assert_eq!(hover.as_deref(), Some("Adds one."));
+        assert_eq!(locations, [Location { path: "/r/a.c".into(), line: 1, col: 4, in_document: true }]);
+        let (_, uses) = c.look_up(&query(Some(document(root, "v1")), true), &|_| {}).unwrap();
+        assert_eq!((uses.len(), uses[0].line), (1, 8));
+
+        // The document is opened once, then changed only when its text does.
+        c.look_up(&query(Some(document(root, "v2")), false), &|_| {}).unwrap();
+        let opened = sent(&log, "textDocument/didOpen");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0]["params"]["textDocument"]["languageId"], "c");
+        let changed = sent(&log, "textDocument/didChange");
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0]["params"]["textDocument"]["version"], 2);
+        assert_eq!(changed[0]["params"]["contentChanges"][0]["text"], "v2");
+
+        // References need a position.
+        let error = c.look_up(&query(None, true), &|_| {}).err().unwrap();
+        assert_eq!(error.to_string(), "no position to find references from");
+    }
+
+    #[test]
+    fn a_symbol_without_position_is_searched_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, "/// Adds one.\nfn add_one() {}\n").unwrap();
+        let uri = to_uri(&path);
+        let (connection, log) = fake(Server::RustAnalyzer, dir.path(), move |method, _| {
+            Some(match method {
+                "initialize" => json!({ "capabilities": {} }),
+                "workspace/symbol" => json!([
+                    { "name": "add_one", "location": { "uri": uri, "range": range(1, 3) } },
+                    { "name": "add_one_more", "location": { "uri": uri, "range": range(9, 3) } },
+                ]),
+                "textDocument/hover" => json!({ "contents": "fn add_one()" }),
+                _ => Value::Null,
+            })
+        });
+        let mut c = connection.unwrap();
+        let (hover, locations) =
+            c.look_up(&Query { id: 1, name: "add_one".into(), at: None, references: false }, &|_| {}).unwrap();
+        assert_eq!(hover.as_deref(), Some("fn add_one()"));
+        assert_eq!(locations, [Location { path: path.clone(), line: 1, col: 3, in_document: false }]);
+        // The documentation comes from the file on disk, opened for it.
+        let opened = sent(&log, "textDocument/didOpen");
+        assert_eq!(opened[0]["params"]["textDocument"]["languageId"], "rust");
+        assert_eq!(opened[0]["params"]["textDocument"]["text"], "/// Adds one.\nfn add_one() {}\n");
+        assert_eq!(sent(&log, "textDocument/hover")[0]["params"]["position"], json!({ "line": 1, "character": 3 }));
+    }
+
+    #[test]
+    fn empty_answers_are_asked_again_while_the_server_loads() {
+        let root = Path::new("/r");
+        let asked = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&asked);
+        let (connection, _) = fake(Server::Clangd, root, move |method, params| {
+            if method != "textDocument/references" {
+                return knowing(method, params);
+            }
+            let mut n = count.lock().unwrap();
+            *n += 1;
+            // Nothing known until the third time.
+            Some(if *n < 3 { json!([]) } else { knowing(method, params).unwrap() })
+        });
+        let mut c = connection.unwrap();
+        (c.warm_up, c.retry_every) = (Duration::from_secs(60), Duration::from_millis(1));
+        let progress = Mutex::new(Vec::new());
+        let (_, uses) =
+            c.look_up(&query(Some(document(root, "v1")), true), &|p| progress.lock().unwrap().push(p)).unwrap();
+        assert_eq!((uses.len(), *asked.lock().unwrap()), (1, 3));
+        assert_eq!(progress.into_inner().unwrap(), ["clangd is loading the project", "clangd is loading the project"]);
+
+        // It gives up after a while: an empty answer is an answer.
+        *asked.lock().unwrap() = -100;
+        let (_, uses) = c.look_up(&query(Some(document(root, "v1")), true), &|_| {}).unwrap();
+        assert!(uses.is_empty());
+        assert_eq!(*asked.lock().unwrap(), -100 + 1 + MAX_RETRIES as i32);
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_is_an_error() {
+        let root = Path::new("/r");
+        // Refuses to initialise.
+        let (connection, _) = fake(Server::Clangd, root, |_, _| Some(Value::Null));
+        assert_eq!(connection.err().unwrap().to_string(), "clangd refused to initialise");
+        // Exits on the first question.
+        let (connection, _) =
+            fake(
+                Server::Clangd,
+                root,
+                |method, params| if method == "initialize" { knowing(method, params) } else { None },
+            );
+        let error = connection.unwrap().look_up(&query(Some(document(root, "v1")), false), &|_| {}).err().unwrap();
+        assert_eq!(error.to_string(), "clangd exited");
+        // Takes too long.
+        let (connection, _) = fake(Server::Clangd, root, |method, params| {
+            if method != "initialize" {
+                thread::sleep(Duration::from_millis(500));
+            }
+            knowing(method, params)
+        });
+        let mut c = connection.unwrap();
+        c.timeout = Duration::from_millis(20);
+        let error = c.look_up(&query(Some(document(root, "v1")), false), &|_| {}).err().unwrap();
+        assert_eq!(error.to_string(), "clangd did not answer in time");
+        // Is not installed.
+        let error = Connection::spawn(Server::Clangd, "relu-test-no-such-server", root).err().unwrap();
+        assert_eq!(error.to_string(), "cannot run relu-test-no-such-server");
+    }
+
+    fn fake_clangd(server: Server, root: &Path) -> Result<Connection> {
+        fake(server, root, knowing).0
+    }
+
+    fn missing(server: Server, _: &Path) -> Result<Connection> {
+        bail!("cannot run {}", server.name())
+    }
+
+    /// The answers to one query, up to the final one.
+    fn answers_to(lsp: &mut Lsp, query: Query) -> Vec<Answer> {
+        lsp.ask(Server::Clangd, query);
+        let mut answers = Vec::new();
+        while let Ok(answer) = lsp.answers.recv_timeout(Duration::from_secs(10)) {
+            let last = answer.progress.is_none();
+            answers.push(answer);
+            if last {
+                break;
+            }
+        }
+        answers
+    }
+
+    #[test]
+    fn the_worker_starts_the_server_once_and_again_after_an_error() {
+        let root = Path::new("/r");
+        let mut lsp = Lsp::with_start(root, fake_clangd);
+        let answers = answers_to(&mut lsp, query(Some(document(root, "v1")), false));
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0].progress.as_deref(), Some("starting clangd"));
+        assert_eq!((answers[1].hover.as_deref(), answers[1].locations.len()), (Some("Adds one."), 1));
+        assert_eq!((answers[1].server, answers[1].id), (Server::Clangd, 1));
+
+        // Running: no new start.
+        let answers = answers_to(&mut lsp, query(Some(document(root, "v1")), true));
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].references && answers[0].locations.len() == 1);
+
+        // A failed query drops the connection; the next one starts afresh.
+        let answers = answers_to(&mut lsp, query(None, true));
+        assert_eq!(answers.last().unwrap().error.as_deref(), Some("no position to find references from"));
+        let answers = answers_to(&mut lsp, query(Some(document(root, "v1")), false));
+        assert_eq!(answers[0].progress.as_deref(), Some("starting clangd"));
+    }
+
+    #[test]
+    fn a_server_that_cannot_start_is_not_tried_again() {
+        let mut lsp = Lsp::with_start(Path::new("/r"), missing);
+        let answers = answers_to(&mut lsp, query(None, false));
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[1].error.as_deref(), Some("cannot run clangd"));
+        let answers = answers_to(&mut lsp, query(None, false));
+        assert_eq!(answers.len(), 1, "no new start");
+        assert_eq!(answers[0].error.as_deref(), Some("cannot run clangd"));
+    }
+
+    #[test]
+    fn servers_have_names_and_arguments() {
+        assert_eq!((Server::Clangd.name(), Server::RustAnalyzer.name()), ("clangd", "rust-analyzer"));
+        assert!(Server::Clangd.arguments().contains(&"--background-index"));
+        assert!(Server::RustAnalyzer.arguments().is_empty());
+        assert_eq!(hover_text(&json!({ "contents": 3 })), None);
+    }
 
     #[test]
     fn messages_are_read_from_their_framing() {
