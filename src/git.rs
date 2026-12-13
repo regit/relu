@@ -12,7 +12,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use git2::{DiffFindOptions, DiffFormat, Oid, Repository};
 
+mod changes;
 mod rewrite;
+pub use changes::Pending;
 #[cfg(test)]
 pub(crate) use rewrite::tests as rewrite_tests;
 pub use rewrite::{Picked, Worktree};

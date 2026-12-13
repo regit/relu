@@ -233,6 +233,10 @@ impl App {
             return;
         }
         let oid = self.current_oid();
+        if self.pending_of(oid).is_some() {
+            self.status = "changes not committed yet cannot be squashed".into();
+            return;
+        }
         let Some(parent) = self.repo.parent_of(oid) else {
             self.status = "nothing to squash this commit into".into();
             return;

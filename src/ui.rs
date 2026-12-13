@@ -133,6 +133,7 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
         let selected = idx == app.selected;
         let fresh = app.fresh.contains(&app.commits[idx]);
         let labels = label_spans(app.labels.get(&app.commits[idx]).map_or(&[], Vec::as_slice));
+        let pending = app.pending_of(app.commits[idx]).is_some();
         let Some(info) = app.info(idx) else {
             lines.push(Line::raw("?"));
             continue;
@@ -146,7 +147,8 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
             Span::raw(" "),
         ];
         spans.extend(labels);
-        spans.push(Span::raw(info.summary.clone()));
+        let summary = if pending { Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD) } else { Style::new() };
+        spans.push(Span::styled(info.summary.clone(), summary));
         let mut line = Line::from(spans);
         if selected {
             let mut style = Style::new().add_modifier(Modifier::REVERSED);
@@ -454,6 +456,22 @@ mod tests {
         assert!(x > 76 + 90 && y == 0, "beside the diff on a wide screen: {x},{y}");
     }
 
+    #[test]
+    fn uncommitted_changes_head_the_commit_list() {
+        let (dir, _repo, _) = sample();
+        std::fs::write(dir.path().join("b.txt"), "hello again\n").unwrap();
+        let repo = crate::git::Repo::open(dir.path()).unwrap();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| (0..120).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert!(row(0).contains(" Commits 1/3 "), "{}", row(0));
+        assert!(row(1).starts_with("│                       Unstaged changes"), "{}", row(1));
+        assert_eq!(buffer[(24, 1)].fg, Color::Magenta);
+        let screen: String = (0..30).map(row).collect();
+        assert!(screen.contains("Date   not committed yet") && screen.contains("M b.txt +1 -1"), "{screen}");
+    }
     #[test]
     fn a_long_question_scrolls_to_keep_the_cursor_in_view() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

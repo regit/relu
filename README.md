@@ -64,6 +64,12 @@ relu watches the repository: when commits arrive (for example from a Claude
 Code session working in the same tree) the list updates in place and the new
 commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.
 
+Work not committed yet heads the list, as in tig: *Unstaged changes* (what
+`git diff` shows) and *Staged changes* (`git diff --cached`), each when there
+are some and the list ends at HEAD. They are reviewed like commits, Claude
+included, and follow your edits as you make them. Untracked files are not
+shown, and `f` and `S` only work on commits.
+
 Code in the diff and in answers is coloured by syntax with the terminal's own
 16 colours, and answers are rendered as markdown. Added and removed lines get
 a background tint: pass `--light` on a light terminal, or `--no-highlight` to

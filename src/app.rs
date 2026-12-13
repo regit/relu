@@ -12,7 +12,7 @@ use git2::Oid;
 use ratatui::text::Line;
 
 use crate::assistant::{Assistant, Event, Request, Running};
-use crate::git::{CommitDetail, CommitDiff, CommitInfo, RefLabel, Repo, Toward};
+use crate::git::{CommitDetail, CommitDiff, CommitInfo, Pending, RefLabel, Repo, Toward};
 use crate::highlight::{Highlighter, Styled};
 use crate::prompt::{self, Scope};
 use crate::session::Session;
@@ -99,6 +99,8 @@ pub struct App {
     pub head_name: String,
     /// Where the history on screen forked from the mainline branches.
     bases: Vec<Oid>,
+    /// Commits for the changes not committed yet, at the top of the list.
+    pending: Vec<(Pending, Oid)>,
     last_refresh: Instant,
     /// Until when the arrival of new commits is flashed on screen.
     flash_until: Option<Instant>,
@@ -172,6 +174,8 @@ impl App {
         if commits.is_empty() {
             bail!("no commits to show");
         }
+        let pending = repo.pending_changes(commits[0]);
+        let commits = pending.iter().map(|p| p.1).chain(commits).collect();
         let mut app = Self {
             repo,
             commits,
@@ -182,6 +186,7 @@ impl App {
             labels,
             head_name: String::new(),
             bases: Vec::new(),
+            pending,
             last_refresh: Instant::now(),
             flash_until: None,
             bell: false,
@@ -227,7 +232,10 @@ impl App {
     pub fn info(&mut self, idx: usize) -> Option<&CommitInfo> {
         let oid = *self.commits.get(idx)?;
         if !self.infos.contains_key(&oid) {
-            let info = self.repo.info(oid).ok()?;
+            let info = match self.pending_of(oid) {
+                Some(kind) => CommitInfo { short: " ".repeat(10), date: " ".repeat(10), summary: kind.title().into() },
+                None => self.repo.info(oid).ok()?,
+            };
             self.infos.insert(oid, info);
         }
         self.infos.get(&oid)
@@ -235,6 +243,11 @@ impl App {
 
     pub fn current_oid(&self) -> Oid {
         self.commits[self.selected]
+    }
+
+    /// Which changes not committed yet `oid` stands for, if it does.
+    pub fn pending_of(&self, oid: Oid) -> Option<Pending> {
+        self.pending.iter().find(|p| p.1 == oid).map(|p| p.0)
     }
 
     /// The conversation about the commit on screen, if one was started.
@@ -252,6 +265,10 @@ impl App {
         self.fresh.remove(&oid);
         match (self.repo.detail(oid), self.repo.diff(oid)) {
             (Ok(detail), Ok(diff)) => {
+                let mut detail = detail;
+                if self.pending_of(oid).is_some() {
+                    detail.date = "not committed yet".into();
+                }
                 self.detail = Some(detail);
                 self.diff = diff;
             }
@@ -279,8 +296,9 @@ impl App {
     fn load_labels(&mut self) {
         self.labels = self.repo.ref_labels();
         self.head_name = self.repo.head_name();
-        self.bases = self.repo.fork_points(self.commits[0]);
-        for (oid, label) in self.repo.base_labels(self.commits[0]) {
+        let tip = self.commits[self.pending.len()];
+        self.bases = self.repo.fork_points(tip);
+        for (oid, label) in self.repo.base_labels(tip) {
             self.labels.entry(oid).or_default().push(label);
         }
     }
@@ -294,44 +312,72 @@ impl App {
         self.reload()
     }
 
-    /// Rebuild the commit list if any ref moved, keeping the commit on screen
-    /// selected and marking the newcomers.
+    /// Rebuild the commit list if any ref moved or the changes not committed
+    /// yet changed, keeping the commit on screen selected and marking the
+    /// newcomers.
     pub fn reload(&mut self) -> bool {
         self.last_refresh = Instant::now();
         let fingerprint = self.repo.refs_fingerprint();
-        if fingerprint == self.refs_fingerprint {
+        let refs_moved = fingerprint != self.refs_fingerprint;
+        let mut history = self.commits[self.pending.len()..].to_vec();
+        if refs_moved {
+            self.refs_fingerprint = fingerprint;
+            match self.repo.list_commits(&self.rev_args) {
+                Ok(list) if !list.is_empty() => history = list,
+                Ok(_) => {}
+                Err(e) => self.status = format!("refresh failed: {e:#}"),
+            }
+        }
+        let pending = self.repo.pending_changes(history[0]);
+        if !refs_moved && pending == self.pending {
             return false;
         }
-        self.refs_fingerprint = fingerprint;
-        // A ref moved: labels changed even if the list turns out the same.
-        self.load_labels();
-        let list = match self.repo.list_commits(&self.rev_args) {
-            Ok(list) if !list.is_empty() => list,
-            Ok(_) => return true,
-            Err(e) => {
-                self.status = format!("refresh failed: {e:#}");
-                return true;
-            }
-        };
-        if list == self.commits {
-            return true;
-        }
+        let rewritten = history[..] != self.commits[self.pending.len()..];
         let known: HashSet<Oid> = self.commits.iter().copied().collect();
-        let arrived: Vec<Oid> = list.iter().copied().filter(|o| !known.contains(o)).collect();
+        let arrived: Vec<Oid> = history.iter().copied().filter(|o| !known.contains(o)).collect();
         let current = self.current_oid();
-        self.commits = list;
-        self.load_labels();
+        let current_kind = self.pending_of(current);
+        // A conversation about changes follows them as they change.
+        for (kind, new) in &pending {
+            let Some(&(_, old)) = self.pending.iter().find(|(k, o)| k == kind && o != new) else { continue };
+            if let Some(session) = self.sessions.remove(&old) {
+                self.sessions.insert(*new, session);
+            }
+            if let Some((oid, _)) = &mut self.running
+                && *oid == old
+            {
+                *oid = *new;
+            }
+        }
+        self.pending = pending;
+        self.commits = self.pending.iter().map(|p| p.1).chain(history).collect();
+        // A ref moved: labels changed even if the list turns out the same.
+        if refs_moved {
+            self.load_labels();
+        }
         let present: HashSet<Oid> = self.commits.iter().copied().collect();
         self.fresh.retain(|o| present.contains(o));
         self.fresh.extend(&arrived);
-        match self.commits.iter().position(|o| *o == current) {
+        let same_kind = || current_kind.and_then(|k| self.pending.iter().position(|p| p.0 == k));
+        match (self.commits.iter().position(|o| *o == current), same_kind()) {
             // Same commit stays on screen, cursor and scroll untouched.
-            Some(idx) => self.selected = idx,
-            // The commit on screen left the list (rebase, amend).
-            None => {
+            (Some(idx), _) => self.selected = idx,
+            // The changes on screen changed: show them as they are now.
+            (None, Some(idx)) => {
+                self.selected = idx;
+                let (cursor, top, x) = (self.cursor, self.diff_view.top, self.diff_x);
+                self.load_selected();
+                self.cursor = cursor.min(self.diff.lines.len().saturating_sub(1));
+                (self.diff_view.top, self.diff_x) = (top, x);
+            }
+            // The commit on screen left the list (rebase, amend, commit).
+            (None, None) => {
                 self.selected = self.selected.min(self.commits.len() - 1);
                 self.load_selected();
             }
+        }
+        if !rewritten {
+            return true;
         }
         self.status = match arrived.len() {
             0 => "history was rewritten: commit list reloaded".into(),
@@ -610,6 +656,10 @@ impl App {
     /// else about the lines still highlighted from the last question, so
     /// that follow-ups stay on them, else about the whole commit.
     fn open_input(&mut self, fix: bool) {
+        if fix && self.pending_of(self.current_oid()).is_some() {
+            self.status = "f changes a commit: commit these changes first".into();
+            return;
+        }
         let lines = self.selection().or(self.asked);
         let scope = lines.map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
         self.input = Some(Input { scope, line: line::LineEdit::default(), fix });
@@ -1135,6 +1185,74 @@ pub(crate) mod tests {
         let mut app = open(vec![format!("{first}..HEAD")]);
         press(&mut app);
         assert_eq!((app.commits.len(), app.current_oid()), (2, second));
+    }
+
+    #[test]
+    fn uncommitted_changes_are_listed_first_and_followed() {
+        let (dir, _repo, second) = sample();
+        let git = git2::Repository::open(dir.path()).unwrap();
+        let file = dir.path().join("a.c");
+        let stage = || {
+            let mut index = git.index().unwrap();
+            index.add_path(std::path::Path::new("a.c")).unwrap();
+            index.write().unwrap();
+        };
+        std::fs::write(&file, "int a;\nlong b;\n\nint c;\nint d;\n").unwrap();
+        stage();
+        std::fs::write(&file, "int a;\nlong b;\n\nint c;\nint d;\nint e;\n").unwrap();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let open = |args: Vec<String>, assistant: Box<dyn Assistant>| {
+            App::new(Repo::open(dir.path()).unwrap(), args, assistant).unwrap()
+        };
+        let mut app = open(Vec::new(), Box::new(Recorder(asked.clone())));
+        let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+
+        // Unstaged, staged, then the commits.
+        let summaries: Vec<String> = (0..3).map(|i| app.info(i).unwrap().summary.clone()).collect();
+        assert_eq!(summaries, ["Unstaged changes", "Staged changes", "second: change b"]);
+        assert_eq!(app.commits[2], second);
+        assert_eq!(app.detail.as_ref().unwrap().date, "not committed yet");
+        let added: Vec<&str> =
+            app.diff.lines.iter().filter(|l| l.kind == crate::git::LineKind::Add).map(|l| l.text.as_str()).collect();
+        assert_eq!(added, ["int e;"]);
+        // Not for a history that does not end at HEAD.
+        assert_eq!(open(vec![format!("{second}~1")], Box::new(NoAssistant)).commits.len(), 1);
+
+        // Questions work; changing them does not.
+        press(&mut app, 'e');
+        app.poll_assistant();
+        assert!(asked.borrow()[0].contains("Unstaged changes"));
+        press(&mut app, 'f');
+        assert!(app.input.is_none() && app.status == "f changes a commit: commit these changes first");
+        press(&mut app, 'S');
+        assert_eq!(app.status, "changes not committed yet cannot be squashed");
+
+        // Edited again: the entry follows, with its conversation, quietly.
+        app.focus = Focus::Diff;
+        app.cursor = 4;
+        app.status.clear();
+        let before = app.current_oid();
+        std::fs::write(&file, "int a;\nlong b;\n\nint c;\nint d;\nint e;\nint f;\n").unwrap();
+        assert!(app.reload());
+        assert_ne!(app.current_oid(), before);
+        assert!(!app.take_bell(), "no bell for changes");
+        assert_eq!((app.selected, app.cursor, app.status.as_str()), (0, 4, ""));
+        assert!(app.session().is_some(), "the conversation followed");
+        assert!(!app.reload(), "nothing changed since");
+
+        // Staged: the unstaged entry goes, the staged one is now on screen.
+        stage();
+        assert!(app.reload());
+        assert_eq!((app.commits.len(), app.info(0).unwrap().summary.as_str()), (3, "Staged changes"));
+
+        // Committed: a new commit, no changes left.
+        let sig = git2::Signature::now("Ada", "ada@example.org").unwrap();
+        let tree = git.find_tree(git.index().unwrap().write_tree().unwrap()).unwrap();
+        let parent = git.find_commit(second).unwrap();
+        let third = git.commit(Some("HEAD"), &sig, &sig, "third", &tree, &[&parent]).unwrap();
+        assert!(app.reload());
+        assert_eq!(app.commits, [third, second, parent.parent_id(0).unwrap()]);
+        assert_eq!((app.current_oid(), app.status.as_str()), (third, "1 new commit (g in the commit list goes to it)"));
     }
 
     #[test]

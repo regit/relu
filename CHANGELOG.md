@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.20.0] - 2026-12-13
+
+### Added
+
+- Changes not committed yet head the commit list, as in tig: *Unstaged
+  changes* and *Staged changes*, when there are some and the list ends at
+  HEAD. Their diffs are reviewed like those of commits (context, symbol
+  lookup, questions to Claude) and follow the working tree as it changes,
+  conversation included. They are built like `git stash create` does, as
+  commits no ref points to: the repository is not changed. Untracked files
+  are not shown; `f` and `S` refuse them.
+
 ## [0.19.0] - 2026-12-13
 
 ### Added
