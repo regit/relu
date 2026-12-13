@@ -104,6 +104,14 @@ pub struct Hunk {
 }
 
 impl Hunk {
+    /// Context lines `CommitDiff::expand` added on one side.
+    pub fn added(&self, toward: Toward) -> u32 {
+        match toward {
+            Toward::Above => self.added_above,
+            Toward::Below => self.added_below,
+        }
+    }
+
     fn added_mut(&mut self, toward: Toward) -> &mut u32 {
         match toward {
             Toward::Above => &mut self.added_above,
@@ -176,27 +184,32 @@ impl CommitDiff {
         self.range_text(0, self.lines.len())
     }
 
+    /// Lines of the file, numbered in the version given by `old`, that lie
+    /// between hunk `h` of file `f` and what bounds it on one side: the
+    /// neighbouring hunk, or the file's ends for a file `lines` long. They
+    /// are what `expand` can still add there, as a half-open range.
+    pub fn gap(&self, f: usize, h: usize, toward: Toward, lines: u32, old: bool) -> (u32, u32) {
+        let file = &self.files[f];
+        let side = |hunk: &Hunk| if old { hunk.old } else { hunk.new };
+        let this = side(&file.hunks[h]);
+        match toward {
+            Toward::Above => (h.checked_sub(1).map_or(1, |p| side(&file.hunks[p]).end()), this.start),
+            Toward::Below => (this.end(), file.hunks.get(h + 1).map_or(lines + 1, |n| side(n).start)),
+        }
+    }
+
     /// Add up to `count` lines of context to hunk `h` of file `f`, above or
     /// below it, taken from `content`: the file as it is in the new version,
     /// or in the old one when `old` is set (a deleted file). The hunk does
     /// not grow past the file's ends nor into its neighbours. Returns where
     /// the lines were inserted in `lines` and how many, None if none were.
     pub fn expand(&mut self, f: usize, h: usize, toward: Toward, count: u32, content: &str, old: bool) -> Option<(usize, usize)> {
-        let file = &self.files[f];
-        let side = |hunk: &Hunk| if old { hunk.old } else { hunk.new };
-        let hunk = &file.hunks[h];
-        let this = side(hunk);
+        let (floor, ceiling) = self.gap(f, h, toward, content.lines().count() as u32, old);
+        let hunk = &self.files[f].hunks[h];
         // Line numbers to read, in the version given, and where they go.
         let (from, to, at) = match toward {
-            Toward::Above => {
-                let floor = h.checked_sub(1).map_or(1, |p| side(&file.hunks[p]).end());
-                (this.start.saturating_sub(count).max(floor), this.start, hunk.start + 1)
-            }
-            Toward::Below => {
-                let lines = content.lines().count() as u32;
-                let ceiling = file.hunks.get(h + 1).map_or(lines + 1, |n| side(n).start);
-                (this.end(), (this.end() + count).min(ceiling), hunk.end)
-            }
+            Toward::Above => (ceiling.saturating_sub(count).max(floor), ceiling, hunk.start + 1),
+            Toward::Below => (floor, (floor + count).min(ceiling), hunk.end),
         };
         if from >= to {
             return None;

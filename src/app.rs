@@ -75,6 +75,15 @@ const REFRESH_EVERY: Duration = Duration::from_secs(2);
 const FLASH_FOR: Duration = Duration::from_millis(1500);
 /// Lines of context one press of `<` adds to a hunk and `>` takes back.
 const EXPAND_BY: u32 = 10;
+/// Lines one press of `>` hides, out of `added` lines added by `<`: the
+/// last press may have added fewer than `EXPAND_BY`.
+fn shrink_step(added: u32) -> u32 {
+    match added % EXPAND_BY {
+        0 => EXPAND_BY,
+        partial => partial,
+    }
+}
+
 const EXPLAIN_COMMIT: &str = "Explain this commit: what it changes, why, and what a reviewer should check.";
 const EXPLAIN_HUNK: &str = "Explain this hunk: what it does and why the commit needs it.";
 const EXPLAIN_LINES: &str = "Explain these lines: what they do and why the commit needs them.";
@@ -362,12 +371,25 @@ impl App {
     }
 
     /// The hunk under the cursor, by (file, hunk).
+    fn hunk_at_cursor(&self) -> Option<(usize, usize)> {
+        self.diff.lines.get(self.cursor).and_then(|l| Some((l.file, l.hunk?)))
+    }
+
     fn cursor_hunk(&mut self) -> Option<(usize, usize)> {
-        let found = self.diff.lines.get(self.cursor).and_then(|l| Some((l.file, l.hunk?)));
+        let found = self.hunk_at_cursor();
         if found.is_none() {
             self.status = "not in a hunk".into();
         }
         found
+    }
+
+    /// The text of file `f` that its hunks can be widened from, and whether
+    /// it is the old version (for a deleted file).
+    fn hunk_source(&self, f: usize) -> Option<(String, bool)> {
+        let file = &self.diff.files[f];
+        let (oid, old) = (self.current_oid(), file.status == 'D');
+        let content = if old { self.repo.file_before(oid, &file.path) } else { self.repo.file_at(oid, &file.path) };
+        Some((content?, old))
     }
 
     /// Show `EXPAND_BY` more lines of context at the end of the hunk nearer
@@ -376,21 +398,12 @@ impl App {
     fn expand_hunk(&mut self) {
         let Some((f, h)) = self.cursor_hunk() else { return };
         let toward = self.diff.files[f].hunks[h].nearer_end(self.cursor);
-        let file = &self.diff.files[f];
-        let (oid, old) = (self.current_oid(), file.status == 'D');
-        let content = if old { self.repo.file_before(oid, &file.path) } else { self.repo.file_at(oid, &file.path) };
-        let Some(content) = content else {
-            self.status = format!("cannot read {}", file.path);
+        let Some((content, old)) = self.hunk_source(f) else {
+            self.status = format!("cannot read {}", self.diff.files[f].path);
             return;
         };
         let Some((at, k)) = self.diff.expand(f, h, toward, EXPAND_BY, &content, old) else {
-            let neighbour = match toward {
-                Toward::Above if h > 0 => "the previous hunk",
-                Toward::Above => "the start of the file",
-                Toward::Below if h + 1 < self.diff.files[f].hunks.len() => "the next hunk",
-                Toward::Below => "the end of the file",
-            };
-            self.status = format!("the hunk already reaches {neighbour}");
+            self.status = format!("the hunk already reaches {}", self.bound(f, h, toward));
             return;
         };
         let moved = |i: usize| if i >= at { i + k } else { i };
@@ -410,16 +423,7 @@ impl App {
         let Some((f, h)) = self.cursor_hunk() else { return };
         let hunk = &self.diff.files[f].hunks[h];
         let toward = hunk.nearer_end(self.cursor);
-        let added = match toward {
-            Toward::Above => hunk.added_above,
-            Toward::Below => hunk.added_below,
-        };
-        // Undo one press: only the last one can have added fewer lines.
-        let step = match added % EXPAND_BY {
-            0 => EXPAND_BY,
-            partial => partial,
-        };
-        let Some((at, k)) = self.diff.shrink(f, h, toward, step) else {
+        let Some((at, k)) = self.diff.shrink(f, h, toward, shrink_step(hunk.added(toward))) else {
             let side = if toward == Toward::Above { "above" } else { "below" };
             self.status = format!("no lines were added {side} this hunk");
             return;
@@ -436,6 +440,16 @@ impl App {
         self.diff_view.top = moved(self.diff_view.top);
         self.hunk_styles.remove(&(f, h));
         self.cursor = edge;
+    }
+
+    /// What stops hunk `h` of file `f` from growing toward one side.
+    fn bound(&self, f: usize, h: usize, toward: Toward) -> &'static str {
+        match toward {
+            Toward::Above if h > 0 => "the previous hunk",
+            Toward::Above => "the start of the file",
+            Toward::Below if h + 1 < self.diff.files[f].hunks.len() => "the next hunk",
+            Toward::Below => "the end of the file",
+        }
     }
 
     // ----- assistant -----
