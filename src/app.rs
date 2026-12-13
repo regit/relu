@@ -73,7 +73,7 @@ fn motion(key: KeyEvent, ctrl: bool, height: usize) -> Option<isize> {
 
 const REFRESH_EVERY: Duration = Duration::from_secs(2);
 const FLASH_FOR: Duration = Duration::from_millis(1500);
-/// Lines of context one press of `<` or `>` adds to a hunk.
+/// Lines of context one press of `<` adds to a hunk and `>` takes back.
 const EXPAND_BY: u32 = 10;
 const EXPLAIN_COMMIT: &str = "Explain this commit: what it changes, why, and what a reviewer should check.";
 const EXPLAIN_HUNK: &str = "Explain this hunk: what it does and why the commit needs it.";
@@ -361,14 +361,21 @@ impl App {
         }
     }
 
-    /// Show `EXPAND_BY` more lines of context above or below the hunk under
-    /// the cursor, and put the cursor on the farthest of them so that the
-    /// next press widens the same hunk again.
-    fn expand_hunk(&mut self, toward: Toward) {
-        let Some((f, h)) = self.diff.lines.get(self.cursor).and_then(|l| Some((l.file, l.hunk?))) else {
+    /// The hunk under the cursor, by (file, hunk).
+    fn cursor_hunk(&mut self) -> Option<(usize, usize)> {
+        let found = self.diff.lines.get(self.cursor).and_then(|l| Some((l.file, l.hunk?)));
+        if found.is_none() {
             self.status = "not in a hunk".into();
-            return;
-        };
+        }
+        found
+    }
+
+    /// Show `EXPAND_BY` more lines of context at the end of the hunk nearer
+    /// the cursor, and put the cursor on the farthest of them so that the
+    /// next press widens the same end again.
+    fn expand_hunk(&mut self) {
+        let Some((f, h)) = self.cursor_hunk() else { return };
+        let toward = self.diff.files[f].hunks[h].nearer_end(self.cursor);
         let file = &self.diff.files[f];
         let (oid, old) = (self.current_oid(), file.status == 'D');
         let content = if old { self.repo.file_before(oid, &file.path) } else { self.repo.file_at(oid, &file.path) };
@@ -395,6 +402,40 @@ impl App {
             Toward::Above => at,
             Toward::Below => at + k - 1,
         };
+    }
+
+    /// Take back the last lines `expand_hunk` added at the end of the hunk
+    /// nearer the cursor; the hunk never gets smaller than git made it.
+    fn shrink_hunk(&mut self) {
+        let Some((f, h)) = self.cursor_hunk() else { return };
+        let hunk = &self.diff.files[f].hunks[h];
+        let toward = hunk.nearer_end(self.cursor);
+        let added = match toward {
+            Toward::Above => hunk.added_above,
+            Toward::Below => hunk.added_below,
+        };
+        // Undo one press: only the last one can have added fewer lines.
+        let step = match added % EXPAND_BY {
+            0 => EXPAND_BY,
+            partial => partial,
+        };
+        let Some((at, k)) = self.diff.shrink(f, h, toward, step) else {
+            let side = if toward == Toward::Above { "above" } else { "below" };
+            self.status = format!("no lines were added {side} this hunk");
+            return;
+        };
+        // Lines that went away are replaced by the line now at that end.
+        let edge = if toward == Toward::Above { at } else { at - 1 };
+        let moved = |i: usize| match i {
+            i if i >= at + k => i - k,
+            i if i >= at => edge,
+            i => i,
+        };
+        self.anchor = self.anchor.map(moved);
+        self.asked = self.asked.map(|(a, b)| (moved(a), moved(b)));
+        self.diff_view.top = moved(self.diff_view.top);
+        self.hunk_styles.remove(&(f, h));
+        self.cursor = edge;
     }
 
     // ----- assistant -----
@@ -673,8 +714,8 @@ impl App {
                 let t = self.file_starts().rev().find(|s| *s < cur);
                 self.jump(t, "files");
             }
-            KeyCode::Char('<') => self.expand_hunk(Toward::Above),
-            KeyCode::Char('>') => self.expand_hunk(Toward::Below),
+            KeyCode::Char('<') => self.expand_hunk(),
+            KeyCode::Char('>') => self.shrink_hunk(),
             KeyCode::Char('v') => {
                 self.anchor = if self.anchor.is_some() { None } else { Some(cur) };
                 self.asked = None;
@@ -698,7 +739,7 @@ impl App {
         let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
         match self.focus {
             Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
-            Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more context  {common}"),
+            Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
             Focus::Chat => format!("j/k scroll  d symbol  e explain  {common}"),
             _ => format!("j/k scroll  e explain  {common}"),
@@ -774,7 +815,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn angle_brackets_widen_the_hunk_under_the_cursor() {
+    fn angle_brackets_widen_and_narrow_the_hunk_end_nearer_the_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let git = git2::Repository::init(dir.path()).unwrap();
         let old: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
@@ -787,27 +828,42 @@ pub(crate) mod tests {
         let mut app = App::new(Repo::open(dir.path()).unwrap(), Vec::new(), Box::new(NoAssistant)).unwrap();
         app.focus = Focus::Diff;
         let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        let at_cursor = |app: &App| app.diff.lines[app.cursor].text.clone();
 
+        // On the header: the top end grows, and the cursor stays at that end.
+        app.cursor = app.diff.files[0].hunks[0].start;
         let changed = app.diff.lines.iter().position(|l| l.text == "changed").unwrap();
-        app.cursor = changed;
         app.anchor = Some(changed);
         press(&mut app, '<');
-        // The cursor is on the farthest new line, the selection followed its line.
-        assert_eq!(app.diff.lines[app.cursor].text, "line 2");
-        assert_eq!(app.diff.lines[app.anchor.unwrap()].text, "changed");
+        assert_eq!(at_cursor(&app), "line 2");
+        assert_eq!(app.diff.lines[app.anchor.unwrap()].text, "changed", "the selection followed its line");
         press(&mut app, '<');
-        assert_eq!(app.diff.lines[app.cursor].text, "line 1");
+        assert_eq!(at_cursor(&app), "line 1");
         press(&mut app, '<');
         assert_eq!(app.status, "the hunk already reaches the start of the file");
+        app.anchor = None;
 
+        // `>` takes the presses back one at a time, down to what git showed.
         press(&mut app, '>');
-        assert_eq!(app.diff.lines[app.cursor].text, "line 28");
+        assert_eq!(at_cursor(&app), "line 2");
         press(&mut app, '>');
-        assert_eq!(app.diff.lines[app.cursor].text, "line 30");
-        assert_eq!(app.diff.lines.iter().filter(|l| l.hunk.is_some()).count(), 1 + 30 + 1);
+        assert_eq!(at_cursor(&app), "line 12");
+        press(&mut app, '>');
+        assert_eq!(app.status, "no lines were added above this hunk");
+
+        // On the last line of the hunk: the bottom end.
+        app.cursor = app.diff.lines.iter().position(|l| l.text == "line 18").unwrap();
+        press(&mut app, '<');
+        assert_eq!(at_cursor(&app), "line 28");
+        press(&mut app, '<');
+        assert_eq!(at_cursor(&app), "line 30");
+        press(&mut app, '>');
+        assert_eq!(at_cursor(&app), "line 28");
+        assert_eq!(app.diff.lines.len(), app.diff.files[0].hunks[0].end);
+        assert_eq!(app.diff.lines.last().unwrap().text, "line 28");
 
         app.cursor = 0;
-        press(&mut app, '>');
+        press(&mut app, '<');
         assert_eq!(app.status, "not in a hunk");
     }
 

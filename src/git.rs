@@ -97,6 +97,25 @@ pub struct Hunk {
     pub old: Span,
     /// Lines of the new file the hunk covers.
     pub new: Span,
+    /// Context lines added by `CommitDiff::expand` above the hunk.
+    pub added_above: u32,
+    /// Context lines added by `CommitDiff::expand` below the hunk.
+    pub added_below: u32,
+}
+
+impl Hunk {
+    fn added_mut(&mut self, toward: Toward) -> &mut u32 {
+        match toward {
+            Toward::Above => &mut self.added_above,
+            Toward::Below => &mut self.added_below,
+        }
+    }
+
+    /// The end of the hunk nearer to diff line `line`: the header and the
+    /// first half are its top, the second half its bottom.
+    pub fn nearer_end(&self, line: usize) -> Toward {
+        if line < (self.start + self.end) / 2 { Toward::Above } else { Toward::Below }
+    }
 }
 
 /// A run of lines in one version of a file: `start` is 1-based, and an
@@ -210,21 +229,7 @@ impl CommitDiff {
             return None;
         }
         self.lines.splice(at..at, added);
-
-        // Every index at or past the insertion point moves down.
-        for file in &mut self.files {
-            if file.start >= at {
-                file.start += k;
-            }
-            for hunk in &mut file.hunks {
-                if hunk.start >= at {
-                    hunk.start += k;
-                }
-                if hunk.end >= at {
-                    hunk.end += k;
-                }
-            }
-        }
+        self.shift_from(at, k as isize);
         let hunk = &mut self.files[f].hunks[h];
         for span in [&mut hunk.old, &mut hunk.new] {
             if toward == Toward::Above {
@@ -232,12 +237,63 @@ impl CommitDiff {
             }
             span.len += k as u32;
         }
-        let (old_span, new_span, header) = (hunk.old, hunk.new, hunk.start);
-        let header = &mut self.lines[header].text;
-        // Keep what follows the ranges: the enclosing function, if any.
-        let tail = header.get(2..).and_then(|t| t.find("@@")).map_or(String::new(), |i| header[i + 4..].to_string());
-        *header = format!("@@ -{} +{} @@{tail}", old_span.header(), new_span.header());
+        *hunk.added_mut(toward) += k as u32;
+        self.rewrite_header(f, h);
         Some((at, k))
+    }
+
+    /// Take back up to `count` of the context lines `expand` added to hunk
+    /// `h` of file `f` on one side. Returns where the lines were removed
+    /// from in `lines` and how many, None if there were none.
+    pub fn shrink(&mut self, f: usize, h: usize, toward: Toward, count: u32) -> Option<(usize, usize)> {
+        let hunk = &mut self.files[f].hunks[h];
+        let k = (*hunk.added_mut(toward)).min(count);
+        if k == 0 {
+            return None;
+        }
+        *hunk.added_mut(toward) -= k;
+        for span in [&mut hunk.old, &mut hunk.new] {
+            if toward == Toward::Above {
+                span.start += k;
+            }
+            span.len -= k;
+        }
+        let k = k as usize;
+        let at = match toward {
+            Toward::Above => hunk.start + 1,
+            Toward::Below => hunk.end - k,
+        };
+        self.lines.drain(at..at + k);
+        self.shift_from(at + k, -(k as isize));
+        self.rewrite_header(f, h);
+        Some((at, k))
+    }
+
+    /// Move every line index at or past `at` by `by`, after lines were
+    /// inserted or removed there.
+    fn shift_from(&mut self, at: usize, by: isize) {
+        let shift = |i: &mut usize| {
+            if *i >= at {
+                *i = i.saturating_add_signed(by);
+            }
+        };
+        for file in &mut self.files {
+            shift(&mut file.start);
+            for hunk in &mut file.hunks {
+                shift(&mut hunk.start);
+                shift(&mut hunk.end);
+            }
+        }
+    }
+
+    /// Make the header of hunk `h` of file `f` give its current ranges,
+    /// keeping what follows them: the enclosing function, if any.
+    fn rewrite_header(&mut self, f: usize, h: usize) {
+        let hunk = &self.files[f].hunks[h];
+        let (old, new) = (hunk.old.header(), hunk.new.header());
+        let header = &mut self.lines[hunk.start].text;
+        let tail = header.get(2..).and_then(|t| t.find("@@")).map_or(String::new(), |i| header[i + 4..].to_string());
+        *header = format!("@@ -{old} +{new} @@{tail}");
     }
 
     /// Patch text of lines `start..end`.
@@ -481,7 +537,7 @@ impl Repo {
                     let (old, new) = diff_hunk.map_or_else(Default::default, |h| {
                         (Span::from_header(h.old_start(), h.old_lines()), Span::from_header(h.new_start(), h.new_lines()))
                     });
-                    f.hunks.push(Hunk { start: at, end: at, old, new });
+                    f.hunks.push(Hunk { start: at, end: at, old, new, added_above: 0, added_below: 0 });
                     (LineKind::HunkHeader, Some(f.hunks.len() - 1))
                 }
                 '+' => (LineKind::Add, f.hunks.len().checked_sub(1)),
@@ -727,6 +783,18 @@ pub(crate) mod tests {
         assert_eq!(d.lines[second.end + 1].text, "line 40");
         assert!(d.lines[second.start].text.starts_with("@@ -32,9 +33,9 @@"));
         assert_eq!(d.expand(0, 1, Toward::Below, 10, &content, false), None);
+
+        // Shrinking gives back exactly what was there before.
+        let end = d.files[0].hunks[1].end;
+        assert_eq!(d.shrink(0, 1, Toward::Below, 10), Some((end - 2, 2)));
+        assert_eq!(d.shrink(0, 1, Toward::Below, 10), None, "never below what git showed");
+        let fresh = repo.diff(oid).unwrap();
+        let first = d.files[0].hunks[0].clone();
+        assert_eq!(d.shrink(0, 0, Toward::Below, 13), Some((first.end - 13, 13)));
+        assert_eq!(d.shrink(0, 0, Toward::Above, 11), Some((first.start + 1, 11)));
+        assert_eq!(d.lines.iter().map(DiffLine::patch_text).collect::<Vec<_>>(), fresh.lines.iter().map(DiffLine::patch_text).collect::<Vec<_>>());
+        assert_eq!(hunks(&d), hunks(&fresh));
+        assert_eq!((d.files[0].hunks[1].start, d.files[0].hunks[1].end), (fresh.files[0].hunks[1].start, fresh.files[0].hunks[1].end));
     }
 
     #[test]

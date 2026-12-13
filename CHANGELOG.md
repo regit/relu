@@ -8,11 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `<` and `>` in the diff show 10 more lines of context above or below the
-  hunk under the cursor, taken from the file as it is in the commit. Press
-  again to widen further; a hunk stops at the file's ends and at its
-  neighbouring hunks. The cursor lands on the farthest new line, and the
-  lines are part of the hunk for `e` and `a`.
+- `<` in the diff shows 10 more lines of context at the end of the hunk
+  nearer the cursor: above it from the header or the hunk's first half,
+  below it from its second half. The lines come from the file as it is in
+  the commit, and a hunk stops at the file's ends and at its neighbours.
+  The cursor lands on the farthest new line, so pressing again keeps
+  widening the same end; the lines are part of the hunk for `e` and `a`.
+- `>` takes back the lines `<` last added at that end, never shrinking a
+  hunk below what git showed.
 
 ## [0.12.0] - 2026-12-12
 
