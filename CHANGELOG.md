@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
   widening the same end; the lines are part of the hunk for `e` and `a`.
 - `>` takes back the lines `<` last added at that end, never shrinking a
   hunk below what git showed.
+- On a wide terminal the Claude pane sits beside the diff instead of under
+  it, once the two have 160 columns or more between them.
 
 ## [0.12.0] - 2026-12-12
 

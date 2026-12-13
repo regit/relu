@@ -47,6 +47,9 @@ Code in the diff and in answers is coloured by syntax with the terminal's own
 a background tint: pass `--light` on a light terminal, or `--no-highlight` to
 go back to plain green and red lines.
 
+On a wide terminal (about 240 columns or more), the Claude pane sits beside
+the diff instead of under it.
+
 ## Keys
 
 Press `?` at any time for the keys available in the current context.

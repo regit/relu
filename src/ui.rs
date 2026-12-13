@@ -42,12 +42,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_bottom(f, app, bottom);
 }
 
+/// Below this many columns for the diff and Claude panes together, Claude
+/// goes under the diff; from it on, beside it.
+const SIDE_BY_SIDE_FROM: u16 = 160;
+
 fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
     if !app.chat_visible {
         return draw_pane(f, app, Focus::Diff, area);
     }
-    let [diff, chat] =
-        Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
+    let split = if area.width >= SIDE_BY_SIDE_FROM { Layout::horizontal } else { Layout::vertical };
+    let [diff, chat] = split([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
     draw_pane(f, app, Focus::Diff, diff);
     draw_pane(f, app, Focus::Chat, chat);
 }
@@ -388,4 +392,38 @@ fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
         Line::styled(app.status.clone(), Style::new().fg(Color::Yellow))
     };
     f.render_widget(Paragraph::new(line), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::NoAssistant;
+    use crate::git::tests::sample;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    /// Where the title of the Claude pane is drawn, as (column, row).
+    fn claude_title_at(width: u16, height: u16) -> (u16, u16) {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.chat_visible = true;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..height {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            if let Some(i) = row.find(" Claude ") {
+                return (row[..i].chars().count() as u16, y);
+            }
+        }
+        panic!("no Claude pane drawn");
+    }
+
+    #[test]
+    fn claude_pane_goes_beside_the_diff_on_wide_screens() {
+        let (x, y) = claude_title_at(120, 40);
+        assert!(x < 76 && y > 10, "under the diff on a narrow screen: {x},{y}");
+        let (x, y) = claude_title_at(260, 40);
+        assert!(x > 76 + 90 && y == 0, "beside the diff on a wide screen: {x},{y}");
+    }
 }
