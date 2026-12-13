@@ -33,6 +33,14 @@ impl Session {
         self.revision += 1;
     }
 
+    /// Add `text` to the last answer, as a paragraph of its own.
+    pub fn note(&mut self, text: &str) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.answer.push_str(&format!("\n\n{text}\n"));
+            self.revision += 1;
+        }
+    }
+
     pub fn apply(&mut self, event: Event) {
         self.revision += 1;
         if let Event::Session(id) = event {

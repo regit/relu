@@ -5,7 +5,8 @@
 //!
 //! The only implementation drives the `claude` CLI in headless mode from the
 //! reviewed repository, so Claude can read the code around a change. Tools
-//! are restricted to read-only ones.
+//! are restricted to read-only ones, unless Claude is asked to change the
+//! code: it then edits a worktree of its own.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -36,8 +37,11 @@ pub struct Request {
     pub system: String,
     /// Session to continue, if any.
     pub resume: Option<String>,
-    /// Directory to run in: the repository under review.
+    /// Directory to run in: the repository under review, or a worktree to
+    /// edit.
     pub cwd: PathBuf,
+    /// Let Claude edit files (in `cwd`), not only read them.
+    pub edit: bool,
 }
 
 /// A request in flight.
@@ -66,6 +70,11 @@ Bash(git blame:*),Bash(git diff:*),Bash(git grep:*),Bash(git ls-files:*)";
 /// The only built-in tools made available at all.
 const AVAILABLE_TOOLS: &str = "Read,Grep,Glob,Bash";
 const DENIED_TOOLS: &str = "Edit,Write,NotebookEdit";
+/// The same, when Claude is asked to change the code.
+const EDIT_ALLOWED_TOOLS: &str = "Read,Grep,Glob,Edit,Write,Bash(git show:*),Bash(git log:*),\
+Bash(git blame:*),Bash(git diff:*),Bash(git grep:*),Bash(git ls-files:*),Bash(git status:*)";
+const EDIT_AVAILABLE_TOOLS: &str = "Read,Grep,Glob,Edit,Write,Bash";
+const EDIT_DENIED_TOOLS: &str = "NotebookEdit";
 
 pub struct ClaudeCli {
     pub program: String,
@@ -77,9 +86,9 @@ impl Assistant for ClaudeCli {
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(&request.cwd)
             .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
-            .args(["--tools", AVAILABLE_TOOLS])
-            .args(["--allowedTools", ALLOWED_TOOLS])
-            .args(["--disallowedTools", DENIED_TOOLS])
+            .args(["--tools", if request.edit { EDIT_AVAILABLE_TOOLS } else { AVAILABLE_TOOLS }])
+            .args(["--allowedTools", if request.edit { EDIT_ALLOWED_TOOLS } else { ALLOWED_TOOLS }])
+            .args(["--disallowedTools", if request.edit { EDIT_DENIED_TOOLS } else { DENIED_TOOLS }])
             .arg("--strict-mcp-config")
             .args(["--append-system-prompt", &request.system]);
         if let Some(model) = &self.model {

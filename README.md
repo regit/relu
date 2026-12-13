@@ -74,12 +74,33 @@ Press `?` at any time for the keys available in the current context.
 | `E` | ask Claude to explain the whole commit |
 | `v` | start / stop selecting lines in the diff |
 | `a` | ask a question: about the selected lines, else about the lines still highlighted from the last question (`Esc` clears them), else about the commit |
+| `f` | have Claude change the code: the same lines as `a`, in a new commit right after the one on screen |
+| `S` `S` | squash the commit on screen into the one before it |
 | `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
 | `c` | show / hide the Claude pane |
 | `z` | zoom the focused pane |
 | `Esc` | drop the selection, else cancel the running request, else clear the highlight of the lines last asked about |
 | `q` | back to the commit list, then quit (`Q` quits at once) |
 | `?` | show the keys available here |
+
+### Changing the code
+
+`f` asks Claude for a change instead of an answer, about the selected lines,
+the highlighted ones or the whole commit. Claude makes it in a temporary
+worktree checked out at the commit on screen, so it edits exactly the code
+being reviewed. The change is committed as `fixup! <subject>` right after that
+commit, and the rest of the branch is replayed on top of it with git
+cherry-pick, still in the temporary worktree. Only then does the branch move,
+with `git reset --keep`, which refuses rather than lose uncommitted changes.
+
+When a later commit conflicts with the change, Claude resolves the conflict
+and the result is shown in the Claude pane: `y` keeps it and goes on, `n` (or
+`Esc`) drops the fix and leaves the branch as it was. A dropped fix stays
+reachable as `refs/relu/fix-<commit>`.
+
+Review the new commit like any other, then press `S` twice on it to squash it
+into the commit it fixes. Only commits of the checked-out branch, with no
+merge after them, can be changed this way.
 
 ### Symbol lookup
 

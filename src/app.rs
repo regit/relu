@@ -19,6 +19,7 @@ use crate::session::Session;
 
 pub mod help;
 pub mod lookup;
+pub mod fix;
 pub mod mouse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,8 @@ impl Scroll {
 pub struct Input {
     pub scope: Scope,
     pub text: String,
+    /// A change for Claude to make rather than a question.
+    pub fix: bool,
 }
 
 /// The cursor or scroll movement a key stands for, in lines, for a pane
@@ -142,6 +145,10 @@ pub struct App {
 
     /// The `?` window is shown.
     pub help_open: bool,
+    /// The change Claude is making to the branch, if any.
+    pub fix: Option<fix::FixJob>,
+    /// The commit a first `S` offered to squash.
+    squash_armed: Option<Oid>,
     pub focus: Focus,
     pub zoom: bool,
     pub status: String,
@@ -191,6 +198,8 @@ impl App {
             lookup: lookup::Lookup::default(),
             panes: Vec::new(),
             help_open: false,
+            fix: None,
+            squash_armed: None,
             focus: Focus::Commits,
             zoom: false,
             status: String::new(),
@@ -462,6 +471,7 @@ impl App {
             system: prompt::SYSTEM.into(),
             resume: session.id.clone(),
             cwd: self.repo.workdir().to_path_buf(),
+            edit: false,
         };
         match self.assistant.ask(request) {
             Ok(running) => {
@@ -487,14 +497,28 @@ impl App {
         if events.is_empty() {
             return false;
         }
-        let finished = events.iter().any(|e| matches!(e, Event::Done { .. }));
+        let finished = events.iter().find_map(|e| match e {
+            Event::Done { error } => Some(error.clone()),
+            _ => None,
+        });
+        // Claude works on a fix in a conversation of its own: the one about
+        // the commit is not to be replaced by it.
+        if self.fix.is_some() {
+            events.retain(|e| !matches!(e, Event::Session(_)));
+        }
         if let Some(session) = self.sessions.get_mut(oid) {
             events.drain(..).for_each(|e| session.apply(e));
         }
-        if finished {
+        if let Some(error) = finished {
             self.running = None;
+            self.fix_step_done(error);
         }
         true
+    }
+
+    /// Claude resolved a conflict and the user is to accept it or not.
+    pub fn awaiting_confirmation(&self) -> bool {
+        self.fix.as_ref().is_some_and(|f| matches!(f.stage, fix::Stage::Confirm { .. }))
     }
 
     fn cancel_request(&mut self) {
@@ -511,15 +535,16 @@ impl App {
             }
         }
         self.status = "request cancelled".into();
+        self.drop_fix("fix cancelled");
     }
 
     /// Open the question line: about the selected lines if there are any,
     /// else about the lines still highlighted from the last question, so
     /// that follow-ups stay on them, else about the whole commit.
-    fn open_input(&mut self) {
+    fn open_input(&mut self, fix: bool) {
         let lines = self.selection().or(self.asked);
         let scope = lines.map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
-        self.input = Some(Input { scope, text: String::new() });
+        self.input = Some(Input { scope, text: String::new(), fix });
     }
 
     /// What the question being typed is about, for the input prompt.
@@ -536,6 +561,11 @@ impl App {
         };
         let question = input.text.trim();
         if question.is_empty() {
+            return;
+        }
+        if input.fix {
+            self.start_fix(input.scope, question);
+            self.anchor = None;
             return;
         }
         let label = match input.scope {
@@ -585,6 +615,18 @@ impl App {
         if key.code == KeyCode::Char('?') {
             self.help_open = true;
             return;
+        }
+        // A first `S` only arms the squash; any other key disarms it.
+        let armed = self.squash_armed.take();
+        if key.code == KeyCode::Char('S') {
+            return self.squash_key(armed);
+        }
+        if self.awaiting_confirmation() {
+            match key.code {
+                KeyCode::Char('y') => return self.confirm_resolution(true),
+                KeyCode::Char('n') | KeyCode::Esc => return self.confirm_resolution(false),
+                _ => {}
+            }
         }
         if self.on_lookup_key(key, ctrl) {
             return;
@@ -662,7 +704,8 @@ impl App {
             }
             KeyCode::Char('e') => self.explain(),
             KeyCode::Char('E') => self.explain_commit(),
-            KeyCode::Char('a') => self.open_input(),
+            KeyCode::Char('a') => self.open_input(false),
+            KeyCode::Char('f') => self.open_input(true),
             KeyCode::Esc => self.on_escape(),
             _ => return false,
         }
@@ -743,7 +786,10 @@ impl App {
         if let Some(hints) = self.lookup_hints() {
             return hints;
         }
-        let common = "a ask  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
+        if self.awaiting_confirmation() {
+            return "Claude resolved a conflict (see its pane): y keep the resolution and go on  n drop the fix".into();
+        }
+        let common = "a ask  f fix  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
         match self.focus {
             Focus::Diff if self.anchor.is_some() => "j/k extend selection  e explain it  a ask about it  Esc drop selection".into(),
             Focus::Diff => format!("e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"),

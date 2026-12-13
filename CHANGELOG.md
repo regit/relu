@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.0] - 2026-12-13
+
+### Added
+
+- `f` has Claude change the code instead of answering, about the same
+  lines as `a`. Claude edits a temporary worktree at the commit on screen;
+  the change is committed as `fixup! <subject>` right after that commit and
+  the rest of the branch is replayed on top, before the branch moves with
+  `git reset --keep`.
+- When replaying conflicts, Claude resolves the conflict and shows the
+  result: `y` keeps it, `n` drops the fix and leaves the branch untouched,
+  keeping the fix as `refs/relu/fix-<commit>`.
+- `S` twice squashes the commit on screen into the one before it, which
+  keeps its message; its conversation with Claude carries over.
+
 ## [0.14.0] - 2026-12-13
 
 ### Added

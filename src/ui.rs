@@ -374,7 +374,8 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(input) = &app.input {
-        let prompt = format!("ask about {}> ", app.scope_label(input.scope));
+        let verb = if input.fix { "change" } else { "ask about" };
+        let prompt = format!("{verb} {}> ", app.scope_label(input.scope));
         // Show the end of a question longer than the line.
         let room = (area.width as usize).saturating_sub(prompt.width() + 1);
         let chars: Vec<char> = input.text.chars().collect();

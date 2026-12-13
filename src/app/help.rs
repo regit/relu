@@ -47,6 +47,19 @@ impl App {
 
     /// The shortcuts available in the current context, most specific first.
     pub fn help(&self) -> Vec<Section> {
+        if self.awaiting_confirmation() {
+            let keys = [
+                ("y", "keep the resolution shown in the Claude pane and go on"),
+                ("n  Esc", "drop the fix: the branch stays as it was"),
+            ];
+            let mut sections = vec![section("Claude resolved a conflict", &keys)];
+            sections.extend(self.help_without_confirmation());
+            return sections;
+        }
+        self.help_without_confirmation()
+    }
+
+    fn help_without_confirmation(&self) -> Vec<Section> {
         let quit = section("Always", &[("?", "this help"), ("Ctrl-c", "quit")]);
         if self.lookup.picker.is_some() {
             let keys = [("a … z", "look up the symbol with that letter"), ("any other key", "cancel")];
@@ -145,6 +158,7 @@ impl App {
             claude.push(("E", "explain the whole commit".into()));
         }
         claude.push(("a", format!("ask a question about {question}")));
+        claude.push(("f", format!("have Claude change {question}, in a new commit after this one")));
         claude.push(("c", if self.chat_visible { "hide the Claude pane" } else { "show the Claude pane" }.into()));
         if self.running.is_some() {
             claude.push(("", "Claude is answering: a new question must wait or Esc".into()));
@@ -153,6 +167,7 @@ impl App {
         let mut anywhere = vec![
             ("Tab / Shift-Tab", "next / previous pane".to_string()),
             ("J/K  n/p", "next / previous commit".into()),
+            ("S", "squash this commit into the one before it (press twice)".into()),
             ("z", if self.zoom { "leave zoom" } else { "zoom the focused pane" }.into()),
         ];
         if let Some(what) = self.escape_target() {

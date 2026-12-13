@@ -15,6 +15,27 @@ accurately. Never modify anything. Explain what the change does and why, point o
 reviewer should check, and say so when you are unsure. Be direct and concise. Your answer is \
 shown in a narrow text pane: use short paragraphs and simple lists, no tables, no headings.";
 
+pub const SYSTEM_FIX: &str = "You are helping a developer review git history, one commit at a time, \
+from a terminal tool, and they asked you to change the code. Your working directory is a checkout \
+made for you alone: edit the files there to make the change. Keep the change to what was asked, \
+in the style of the surrounding code. Do not commit and do not run commands that change git state: \
+the tool commits your work itself. When you are done, sum up what you changed in a few lines. Your \
+answer is shown in a narrow text pane: use short paragraphs and simple lists, no tables, no headings.";
+
+/// The request to resolve the conflicts left in `files` by applying
+/// `commit` (`subject`) on top of a fix made with `request`.
+pub fn resolve(commit: &str, subject: &str, files: &[String], request: &str) -> String {
+    format!(
+        "A fix was just committed in your working directory, made for this request: {request}\n\n\
+         The commits that came after it on the branch are being replayed on top of the fix, and \
+         applying commit {commit} ({subject}) conflicts in: {}.\n\n\
+         Resolve the conflicts by editing those files: keep what the fix does and what commit \
+         {commit} intended, and remove every conflict marker. Use `git show {commit}` to see the \
+         commit. Then explain briefly how you resolved each conflict.\n",
+        files.join(", ")
+    )
+}
+
 /// What a question is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
