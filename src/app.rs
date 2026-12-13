@@ -97,6 +97,8 @@ pub struct App {
     pub labels: HashMap<Oid, Vec<RefLabel>>,
     /// The checked-out branch, as `Repo::head_name` gives it.
     pub head_name: String,
+    /// Where the history on screen forked from the mainline branches.
+    bases: Vec<Oid>,
     last_refresh: Instant,
     /// Until when the arrival of new commits is flashed on screen.
     flash_until: Option<Instant>,
@@ -179,6 +181,7 @@ impl App {
             refs_fingerprint,
             labels,
             head_name: String::new(),
+            bases: Vec::new(),
             last_refresh: Instant::now(),
             flash_until: None,
             bell: false,
@@ -276,6 +279,7 @@ impl App {
     fn load_labels(&mut self) {
         self.labels = self.repo.ref_labels();
         self.head_name = self.repo.head_name();
+        self.bases = self.repo.fork_points(self.commits[0]);
         for (oid, label) in self.repo.base_labels(self.commits[0]) {
             self.labels.entry(oid).or_default().push(label);
         }
@@ -360,6 +364,30 @@ impl App {
             self.selected = idx;
             self.load_selected();
         }
+    }
+
+    /// Select the first commit after the base branch, the oldest one to
+    /// review, so a pull request can be read in the order it was written.
+    fn select_first_after_base(&mut self) {
+        let is_base = |oid: &Oid| self.bases.contains(oid);
+        let listed = self.commits.iter().position(is_base);
+        let target = match listed {
+            // The commit just newer than the base.
+            Some(0) => {
+                self.status = "the base is the newest commit: nothing after it".into();
+                return;
+            }
+            Some(idx) => idx - 1,
+            // The range leaves the base out (base..branch): the oldest listed.
+            None if !self.bases.is_empty() => self.commits.len() - 1,
+            None => {
+                self.status = "no base found: the history on screen is on main, master or its upstream".into();
+                return;
+            }
+        };
+        self.select(target);
+        let behind = self.selected + 1;
+        self.status = format!("first commit after the base, {behind} to review: K or p goes to the next one");
     }
 
     fn select_by(&mut self, delta: isize) {
@@ -730,6 +758,7 @@ impl App {
             KeyCode::BackTab => self.cycle_focus(-1),
             KeyCode::Char('z') => self.zoom = !self.zoom,
             KeyCode::Char('M') => self.toggle_mouse(),
+            KeyCode::Char('B') => self.select_first_after_base(),
             KeyCode::Char('J') | KeyCode::Char('n') => self.select_by(1),
             KeyCode::Char('K') | KeyCode::Char('p') => self.select_by(-1),
             KeyCode::Char('c') => {
@@ -1066,6 +1095,46 @@ pub(crate) mod tests {
         assert!(!app.mouse && app.status.starts_with("mouse left to the terminal"));
         press(&mut app, 'M');
         assert!(app.mouse);
+    }
+
+    #[test]
+    fn b_selects_the_first_commit_after_the_base() {
+        let press = |app: &mut App| app.on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE));
+        // first ← second ← third, all on the checked-out branch.
+        let (dir, _repo, second) = sample();
+        let git = git2::Repository::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("b.txt"), "third\n").unwrap();
+        let third = commit(&git, "third\n");
+        let first = git.find_commit(second).unwrap().parent_id(0).unwrap();
+        let open = |revs: Vec<String>| App::new(Repo::open(dir.path()).unwrap(), revs, Box::new(NoAssistant)).unwrap();
+
+        // On the mainline itself: no base.
+        let mut app = open(Vec::new());
+        press(&mut app);
+        assert!(app.status.starts_with("no base found"), "{}", app.status);
+        assert_eq!(app.current_oid(), third);
+
+        // origin/main still at the first commit: the review starts at the second.
+        git.remote("origin", "https://example.org/x.git").unwrap();
+        git.reference("refs/remotes/origin/main", first, false, "").unwrap();
+        let mut app = open(Vec::new());
+        press(&mut app);
+        assert_eq!(app.current_oid(), second);
+        assert_eq!(app.status, "first commit after the base, 2 to review: K or p goes to the next one");
+
+        // origin/main moved on since: same place.
+        let sig = git2::Signature::now("Ada", "ada@example.org").unwrap();
+        let parent = git.find_commit(first).unwrap();
+        let moved = git.commit(None, &sig, &sig, "upstream", &parent.tree().unwrap(), &[&parent]).unwrap();
+        git.reference("refs/remotes/origin/main", moved, true, "").unwrap();
+        let mut app = open(Vec::new());
+        press(&mut app);
+        assert_eq!(app.current_oid(), second);
+
+        // A range that leaves the base out: its oldest commit.
+        let mut app = open(vec![format!("{first}..HEAD")]);
+        press(&mut app);
+        assert_eq!((app.commits.len(), app.current_oid()), (2, second));
     }
 
     #[test]

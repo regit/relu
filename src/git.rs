@@ -391,11 +391,12 @@ impl Repo {
         labels
     }
 
-    /// Where the history ending at `tip` forked from the mainline branches
-    /// it has diverged from: the default branch of each remote, branches
-    /// named main or master, and the upstream of the checked-out branch.
-    /// Returns one label per fork commit, naming the branches concerned.
-    pub fn base_labels(&self, tip: Oid) -> HashMap<Oid, RefLabel> {
+    /// The mainline branches the history ending at `tip` may have forked
+    /// from: the default branch of each remote, branches named main or
+    /// master, and the upstream of the checked-out branch. For each one
+    /// that does not contain `tip`: where they forked, where the branch is
+    /// now, and its short name.
+    fn mainline_forks(&self, tip: Oid) -> Vec<(Oid, Oid, String)> {
         let mut candidates = vec!["refs/heads/main".to_string(), "refs/heads/master".to_string()];
         for remote in self
             .repo
@@ -411,7 +412,7 @@ impl Repo {
             self.repo.head().ok().filter(|h| h.is_branch()).and_then(|h| git2::Branch::wrap(h).upstream().ok());
         candidates.extend(upstream.map(|u| String::from_utf8_lossy(u.get().name_bytes()).into_owned()));
 
-        let mut names: HashMap<Oid, Vec<String>> = HashMap::new();
+        let mut forks = Vec::new();
         for candidate in candidates {
             // `origin/HEAD` is symbolic: name the branch it stands for.
             let Some(r) = self.repo.find_reference(&candidate).ok().and_then(|r| r.resolve().ok()) else {
@@ -419,14 +420,37 @@ impl Repo {
             };
             let Ok(commit) = r.peel_to_commit() else { continue };
             let Ok(base) = self.repo.merge_base(tip, commit.id()) else { continue };
-            // A branch that did not move on is labelled on its own commit,
-            // and one that contains the whole history on screen says nothing.
-            if base == commit.id() || base == tip {
+            // A branch that contains the whole history on screen says nothing.
+            if base == tip {
                 continue;
             }
             let full = String::from_utf8_lossy(r.name_bytes()).into_owned();
             let name =
                 full.strip_prefix("refs/remotes/").or(full.strip_prefix("refs/heads/")).unwrap_or(&full).to_string();
+            forks.push((base, commit.id(), name));
+        }
+        forks
+    }
+
+    /// Where the history ending at `tip` forked from the mainline branches,
+    /// whether they moved on since or not.
+    pub fn fork_points(&self, tip: Oid) -> Vec<Oid> {
+        let mut points: Vec<Oid> = self.mainline_forks(tip).into_iter().map(|(base, _, _)| base).collect();
+        points.sort();
+        points.dedup();
+        points
+    }
+
+    /// Where the history ending at `tip` forked from the mainline branches
+    /// it has diverged from. Returns one label per fork commit, naming the
+    /// branches concerned.
+    pub fn base_labels(&self, tip: Oid) -> HashMap<Oid, RefLabel> {
+        let mut names: HashMap<Oid, Vec<String>> = HashMap::new();
+        for (base, branch, name) in self.mainline_forks(tip) {
+            // A branch that did not move on is labelled on its own commit.
+            if base == branch {
+                continue;
+            }
             let list = names.entry(base).or_default();
             if !list.contains(&name) {
                 list.push(name);

@@ -88,6 +88,7 @@ Press `?` at any time for the keys available in the current context.
 | `Tab` / `Shift-Tab` | focus next / previous pane |
 | `Enter` | from the commit list, go to the diff |
 | `J`/`K` (or `n`/`p`) | next / previous commit, from any pane |
+| `B` | first commit after the base branch (where it forked from main, master or its upstream): review a pull request in order from there with `K`/`p` |
 | `[` / `]` | previous / next hunk |
 | `{` / `}` | previous / next file |
 | `<` | show 10 more lines of context around the hunk under the cursor |

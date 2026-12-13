@@ -168,6 +168,7 @@ impl App {
         let mut anywhere = vec![
             ("Tab / Shift-Tab", "next / previous pane".to_string()),
             ("J/K  n/p", "next / previous commit".into()),
+            ("B", "first commit after the base branch, to review a branch in order".into()),
             ("S", "squash this commit into the one before it (press twice)".into()),
             ("z", if self.zoom { "leave zoom" } else { "zoom the focused pane" }.into()),
             (

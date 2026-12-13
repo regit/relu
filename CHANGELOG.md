@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.19.0] - 2026-12-13
+
+### Added
+
+- `B` selects the first commit after the base branch: where the branch on
+  screen forked from main, master, a remote's default branch or its
+  upstream, whether that branch moved on since or not. When the range
+  leaves the base out (`origin/main..topic`), it selects the oldest listed
+  commit. From there `K` or `p` walks the branch in the order it was
+  written.
+
 ## [0.18.0] - 2026-12-13
 
 ### Added
