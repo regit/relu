@@ -59,8 +59,8 @@ Press `?` at any time for the keys available in the current context.
 | `J`/`K` (or `n`/`p`) | next / previous commit, from any pane |
 | `[` / `]` | previous / next hunk |
 | `{` / `}` | previous / next file |
-| `<` | show 10 more lines of context at the end of the hunk nearer the cursor: above it from the header or the first half, below it from the second half |
-| `>` | take back the lines `<` last added at that end |
+| `<` | show 10 more lines of context around the hunk under the cursor |
+| `>` | hide the lines last shown with `<` |
 | `h`/`l` | scroll the diff sideways |
 | `e` | ask Claude to explain the selected lines if any, else the hunk under the cursor (in the diff pane), else the commit |
 | `E` | ask Claude to explain the whole commit |

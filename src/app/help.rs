@@ -4,8 +4,7 @@
 //! The keys that do something right now, for the `?` help window.
 
 use super::lookup::Screen;
-use super::{App, EXPAND_BY, Focus, shrink_step};
-use crate::git::Toward;
+use super::{App, Focus};
 
 pub struct Section {
     pub title: &'static str,
@@ -44,38 +43,6 @@ impl App {
         } else {
             None
         }
-    }
-
-    /// What `<` and `>` would do to the hunk under the cursor, if it is in
-    /// one.
-    fn hunk_keys(&self) -> Vec<(&'static str, String)> {
-        let Some((f, h)) = self.hunk_at_cursor() else {
-            return Vec::new();
-        };
-        let hunk = &self.diff.files[f].hunks[h];
-        let toward = hunk.nearer_end(self.cursor);
-        let side = if toward == Toward::Above { "above" } else { "below" };
-        let lines = |n: u32| if n == 1 { "1 line".to_string() } else { format!("{n} lines") };
-
-        // Lines that could still be shown; the end of the file needs its length.
-        let room = self.hunk_source(f).map(|(content, old)| {
-            let (from, to) = self.diff.gap(f, h, toward, content.lines().count() as u32, old);
-            to.saturating_sub(from)
-        });
-        let grow = match room {
-            Some(0) => format!("nothing more to show {side} this hunk: it reaches {}", self.bound(f, h, toward)),
-            Some(n) => {
-                let n = n.min(EXPAND_BY);
-                format!("show {n} more {} {side} this hunk", if n == 1 { "line" } else { "lines" })
-            }
-            None => format!("show more lines {side} this hunk"),
-        };
-        let added = hunk.added(toward);
-        let shrink = match added {
-            0 => format!("nothing to hide {side} this hunk: only lines shown with < can be"),
-            n => format!("hide the {} last shown {side} this hunk", lines(shrink_step(n))),
-        };
-        vec![("<", grow), (">", shrink)]
     }
 
     /// The shortcuts available in the current context, most specific first.
@@ -125,7 +92,7 @@ impl App {
             None => {}
         }
 
-        let mut pane = match self.focus {
+        let pane = match self.focus {
             Focus::Commits => section(
                 "Commit list",
                 &[MOVE, PAGE, HALF, ("g/G", "newest / oldest commit"), ("Enter", "go to the diff")],
@@ -149,6 +116,8 @@ impl App {
                     ("g/G", "top / bottom"),
                     ("[ / ]", "previous / next hunk"),
                     ("{ / }", "previous / next file"),
+                    ("<", "show more lines around the hunk"),
+                    (">", "hide the lines last shown with <"),
                     ("h/l  ←/→", "scroll sideways"),
                     ("v", "start selecting lines"),
                     ("d", "look up a symbol of the line under the cursor"),
@@ -165,13 +134,6 @@ impl App {
                 ],
             ),
         };
-
-        if self.focus == Focus::Diff {
-            // After the moves between hunks and files, which come first.
-            let at = pane.keys.iter().position(|(k, _)| k.starts_with("[ / ]")).map_or(pane.keys.len(), |i| i + 1);
-            let at = if self.anchor.is_some() { at } else { at + 1 };
-            pane.keys.splice(at..at, self.hunk_keys());
-        }
 
         let question = if self.selection().is_some() { "the selected lines" } else { "the commit" };
         let mut claude = vec![("e", self.explain_target().to_string())];
@@ -242,40 +204,6 @@ mod tests {
         assert_eq!(describe(&app, "Esc").unwrap(), "drop the selection");
     }
 
-
-    #[test]
-    fn help_says_what_angle_brackets_would_do_to_the_hunk() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = git2::Repository::init(dir.path()).unwrap();
-        let old: Vec<String> = (1..=14).map(|i| format!("line {i}")).collect();
-        std::fs::write(dir.path().join("f.txt"), old.join("\n") + "\n").unwrap();
-        crate::git::tests::commit(&git, "first\n");
-        let mut new = old.clone();
-        new[11] = "changed".into();
-        std::fs::write(dir.path().join("f.txt"), new.join("\n") + "\n").unwrap();
-        crate::git::tests::commit(&git, "second\n");
-        let repo = crate::git::Repo::open(dir.path()).unwrap();
-        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
-        let press = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-        app.focus = Focus::Diff;
-
-        // The hunk shows lines 9 to 14 out of 14.
-        app.cursor = 0;
-        assert_eq!(describe(&app, "<"), None, "not in a hunk");
-        app.cursor = app.diff.files[0].hunks[0].start;
-        assert_eq!(describe(&app, "<").unwrap(), "show 8 more lines above this hunk");
-        assert_eq!(describe(&app, ">").unwrap(), "nothing to hide above this hunk: only lines shown with < can be");
-        press(&mut app, '<');
-        assert_eq!(describe(&app, "<").unwrap(), "nothing more to show above this hunk: it reaches the start of the file");
-        assert_eq!(describe(&app, ">").unwrap(), "hide the 8 lines last shown above this hunk");
-
-        app.cursor = app.diff.files[0].hunks[0].end - 1;
-        assert_eq!(describe(&app, "<").unwrap(), "nothing more to show below this hunk: it reaches the end of the file");
-
-        // While selecting too.
-        press(&mut app, 'v');
-        assert!(describe(&app, ">").unwrap().starts_with("nothing to hide below"));
-    }
     #[test]
     fn question_mark_opens_help_and_the_next_key_only_closes_it() {
         let (_dir, repo, _) = sample();

@@ -16,8 +16,6 @@ All notable changes to this project are documented here. The format follows
   widening the same end; the lines are part of the hunk for `e` and `a`.
 - `>` takes back the lines `<` last added at that end, never shrinking a
   hunk below what git showed.
-- The `?` window says what `<` and `>` would do to the hunk under the
-  cursor: on which side, how many lines, or why nothing would change.
 
 ## [0.12.0] - 2026-12-12
 
