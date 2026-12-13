@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.16.0] - 2026-12-13
+
+### Added
+
+- The terminal title is set to `relu: <repository>` while relu runs, and
+  the previous title is given back on exit where the terminal supports it.
+
 ## [0.15.1] - 2026-12-13
 
 ### Fixed
