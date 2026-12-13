@@ -83,6 +83,14 @@ Press `?` at any time for the keys available in the current context.
 | `q` | back to the commit list, then quit (`Q` quits at once) |
 | `?` | show the keys available here |
 
+### Typing a question
+
+The question line edits like a shell: `←`/`→` (or `Ctrl-b`/`Ctrl-f`) move
+the cursor, `Ctrl-←`/`Ctrl-→` (or `Alt-b`/`Alt-f`) by word, `Home`/`End` (or
+`Ctrl-a`/`Ctrl-e`) to the ends. `Backspace` and `Delete` (or `Ctrl-d`) delete a
+character, `Ctrl-w` or `Alt-Backspace` the word before the cursor, `Ctrl-u` and
+`Ctrl-k` everything before or after it. `Enter` sends, `Esc` gives up.
+
 ### Changing the code
 
 `f` asks Claude for a change instead of an answer, about the selected lines,

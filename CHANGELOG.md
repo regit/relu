@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.1] - 2026-12-13
+
+### Fixed
+
+- Backspace works in the question line on terminals that send it as
+  `Ctrl-h`.
+- The question line has a cursor: text can be edited anywhere with the
+  arrows, `Home`/`End` and the usual shell keys (`Ctrl-a`/`e`/`b`/`f`/`d`/`k`/`u`/`w`,
+  `Alt-b`/`f`/`d`, `Alt-Backspace`), and a long question scrolls to keep the
+  cursor in view.
+
 ## [0.15.0] - 2026-12-13
 
 ### Added

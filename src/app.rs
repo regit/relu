@@ -20,6 +20,7 @@ use crate::session::Session;
 pub mod help;
 pub mod lookup;
 pub mod fix;
+pub mod line;
 pub mod mouse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl Scroll {
 /// A question being typed in the bottom line.
 pub struct Input {
     pub scope: Scope,
-    pub text: String,
+    pub line: line::LineEdit,
     /// A change for Claude to make rather than a question.
     pub fix: bool,
 }
@@ -544,7 +545,7 @@ impl App {
     fn open_input(&mut self, fix: bool) {
         let lines = self.selection().or(self.asked);
         let scope = lines.map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
-        self.input = Some(Input { scope, text: String::new(), fix });
+        self.input = Some(Input { scope, line: line::LineEdit::default(), fix });
     }
 
     /// What the question being typed is about, for the input prompt.
@@ -559,7 +560,8 @@ impl App {
         let Some(input) = self.input.take() else {
             return;
         };
-        let question = input.text.trim();
+        let text = input.line.text();
+        let question = text.trim();
         if question.is_empty() {
             return;
         }
@@ -604,7 +606,7 @@ impl App {
             return;
         }
         if self.input.is_some() {
-            self.on_input_key(key, ctrl);
+            self.on_input_key(key);
             return;
         }
         self.status.clear();
@@ -658,23 +660,16 @@ impl App {
         }
     }
 
-    fn on_input_key(&mut self, key: KeyEvent, ctrl: bool) {
+    fn on_input_key(&mut self, key: KeyEvent) {
         let Some(input) = &mut self.input else {
             return;
         };
         match key.code {
             KeyCode::Esc => self.input = None,
             KeyCode::Enter => self.submit_input(),
-            KeyCode::Backspace => {
-                input.text.pop();
+            _ => {
+                input.line.key(key);
             }
-            KeyCode::Char('u') if ctrl => input.text.clear(),
-            KeyCode::Char('w') if ctrl => {
-                let kept = input.text.trim_end().rfind(' ').map_or(0, |i| i + 1);
-                input.text.truncate(kept);
-            }
-            KeyCode::Char(c) if !ctrl => input.text.push(c),
-            _ => {}
         }
     }
 

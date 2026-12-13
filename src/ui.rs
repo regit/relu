@@ -376,12 +376,21 @@ fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(input) = &app.input {
         let verb = if input.fix { "change" } else { "ask about" };
         let prompt = format!("{verb} {}> ", app.scope_label(input.scope));
-        // Show the end of a question longer than the line.
-        let room = (area.width as usize).saturating_sub(prompt.width() + 1);
-        let chars: Vec<char> = input.text.chars().collect();
-        let tail: String = chars[chars.len().saturating_sub(room)..].iter().collect();
-        let x = area.x + (prompt.width() + tail.width()) as u16;
-        let line = Line::from(vec![Span::styled(prompt, Style::new().fg(Color::Cyan)), Span::raw(tail)]);
+        // Keep the cursor in view when the question is longer than the line.
+        let room = (area.width as usize).saturating_sub(prompt.width() + 1).max(1);
+        let (chars, cursor) = (input.line.chars(), input.line.cursor());
+        let width = |cs: &[char]| cs.iter().collect::<String>().width();
+        let mut start = 0;
+        while width(&chars[start..cursor]) >= room {
+            start += 1;
+        }
+        let mut end = cursor;
+        while end < chars.len() && width(&chars[start..=end]) <= room {
+            end += 1;
+        }
+        let shown: String = chars[start..end].iter().collect();
+        let x = area.x + (prompt.width() + width(&chars[start..cursor])) as u16;
+        let line = Line::from(vec![Span::styled(prompt, Style::new().fg(Color::Cyan)), Span::raw(shown)]);
         f.render_widget(Paragraph::new(line), area);
         f.set_cursor_position((x.min(area.right().saturating_sub(1)), area.y));
         return;
@@ -428,5 +437,26 @@ mod tests {
         assert!(x < 76 && y > 10, "under the diff on a narrow screen: {x},{y}");
         let (x, y) = claude_title_at(260, 40);
         assert!(x > 76 + 90 && y == 0, "beside the diff on a wide screen: {x},{y}");
+    }
+
+    #[test]
+    fn a_long_question_scrolls_to_keep_the_cursor_in_view() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        let press = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        press(&mut app, KeyCode::Char('a'));
+        let words: String = (0..30).map(|i| format!("w{i:02} ")).collect();
+        words.chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
+        (0..40).for_each(|_| press(&mut app, KeyCode::Left));
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let row: String = (0..60).map(|x| terminal.backend().buffer()[(x, 9)].symbol().to_string()).collect();
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!(cursor.y, 9);
+        // The character under the cursor is the one 40 from the end.
+        let under: char = words.chars().nth(words.chars().count() - 40).unwrap();
+        assert_eq!(row.chars().nth(usize::from(cursor.x)), Some(under), "{row}");
+        assert!(row.starts_with("ask about commit> ") && !row.contains("w00"), "{row}");
     }
 }

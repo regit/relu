@@ -1,6 +1,6 @@
 [package]
 name = "relu"
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 description = "tig-like terminal git history reviewer with Claude built in"
 license = "GPL-3.0-or-later"
