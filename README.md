@@ -1,5 +1,12 @@
 # relu
 
+[![CI](https://github.com/regit/relu/actions/workflows/ci.yml/badge.svg)](https://github.com/regit/relu/actions/workflows/ci.yml)
+[![Security](https://github.com/regit/relu/actions/workflows/security.yml/badge.svg)](https://github.com/regit/relu/actions/workflows/security.yml)
+[![CodeQL](https://github.com/regit/relu/actions/workflows/codeql.yml/badge.svg)](https://github.com/regit/relu/actions/workflows/codeql.yml)
+[![Coverage](https://codecov.io/gh/regit/relu/graph/badge.svg)](https://codecov.io/gh/regit/relu)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/regit/relu)](https://github.com/regit/relu/releases/latest)
+
 A tig-like terminal tool to review git history commit by commit, with Claude
 at hand to explain a commit, a hunk, or any lines you select in the diff.
 *Relu* is French for "proofread".
