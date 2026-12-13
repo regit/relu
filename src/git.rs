@@ -12,6 +12,11 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use git2::{DiffFindOptions, DiffFormat, Oid, Repository};
 
+mod rewrite;
+pub use rewrite::{Picked, Worktree};
+#[cfg(test)]
+pub(crate) use rewrite::tests as rewrite_tests;
+
 pub struct Repo {
     repo: Repository,
     workdir: PathBuf,
