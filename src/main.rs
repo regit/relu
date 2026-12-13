@@ -88,16 +88,14 @@ fn main() -> Result<()> {
         app.enable_lsp();
     }
 
-    let title = window_title(app.repo.workdir());
     let mut terminal = ratatui::init();
     let mouse = !cli.no_mouse;
     if mouse {
         execute!(std::io::stdout(), EnableMouseCapture)?;
     }
     // Save the terminal's title (where it keeps a stack of them) to give it
-    // back on exit.
+    // back on exit; relu's own is set as it changes.
     print!("\x1b[22;0t");
-    execute!(std::io::stdout(), SetTitle(&title))?;
     let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);
     if mouse {
         let _ = execute!(std::io::stdout(), DisableMouseCapture);
@@ -108,8 +106,13 @@ fn main() -> Result<()> {
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell: bool) -> Result<()> {
+    let mut title = String::new();
     while !app.quit {
         terminal.draw(|f| ui::draw(f, app))?;
+        if app.title() != title {
+            title = app.title();
+            execute!(std::io::stdout(), SetTitle(&title))?;
+        }
         // Wake up often while an answer is streaming in.
         let mut wait = Duration::from_millis(if app.busy() || app.flashing() || app.lookup_pending() { 40 } else { 250 });
         // Handle every queued key before redrawing, so held keys stay responsive.
@@ -133,20 +136,4 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell:
         }
     }
     Ok(())
-}
-
-/// The terminal title: `relu: <repository>`, from the repository's
-/// directory name.
-fn window_title(workdir: &std::path::Path) -> String {
-    let name = workdir.file_name().map_or_else(|| workdir.to_string_lossy(), |n| n.to_string_lossy());
-    format!("relu: {name}")
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn title_names_the_repository() {
-        assert_eq!(super::window_title("/home/ada/src/suricata/".as_ref()), "relu: suricata");
-        assert_eq!(super::window_title("/".as_ref()), "relu: /");
-    }
 }

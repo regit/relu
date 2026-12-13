@@ -8,8 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- The terminal title is set to `relu: <repository>` while relu runs, and
-  the previous title is given back on exit where the terminal supports it.
+- The terminal title shows the repository, the checked-out branch (or
+  `detached at <commit>`), the revisions given on the command line, and
+  what needs attention: `Claude answering`, `y/n?` when a conflict
+  resolution waits, or the number of new commits. For example
+  `relu: suricata [topic] origin/main..topic · Claude answering`. The
+  previous title is given back on exit where the terminal supports it.
+
+### Fixed
+
+- Checking out another branch at the same commit is noticed: the `[branch]`
+  labels and the title follow.
 
 ## [0.15.1] - 2026-12-13
 

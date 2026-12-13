@@ -330,6 +330,8 @@ impl Repo {
         let mut h = DefaultHasher::new();
         if let Ok(head) = self.repo.head() {
             head.target().map(|o| o.as_bytes().to_vec()).hash(&mut h);
+            // Switching to another branch at the same commit counts too.
+            head.name_bytes().hash(&mut h);
         }
         if let Ok(refs) = self.repo.references() {
             for r in refs.flatten() {
@@ -338,6 +340,16 @@ impl Repo {
             }
         }
         h.finish()
+    }
+
+    /// The checked-out branch, or `detached at <commit>`.
+    pub fn head_name(&self) -> String {
+        let Ok(head) = self.repo.head() else { return "no commit yet".into() };
+        match (head.is_branch(), head.shorthand().ok(), head.target()) {
+            (true, Some(name), _) => name.to_string(),
+            (_, _, Some(oid)) => format!("detached at {}", &oid.to_string()[..7]),
+            _ => "HEAD".into(),
+        }
     }
 
     /// Branches, tags and HEAD, by the commit they point at.

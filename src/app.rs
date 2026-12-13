@@ -95,6 +95,8 @@ pub struct App {
     refs_fingerprint: u64,
     /// Branches and tags pointing at each commit.
     pub labels: HashMap<Oid, Vec<RefLabel>>,
+    /// The checked-out branch, as `Repo::head_name` gives it.
+    pub head_name: String,
     last_refresh: Instant,
     /// Until when the arrival of new commits is flashed on screen.
     flash_until: Option<Instant>,
@@ -172,6 +174,7 @@ impl App {
             fresh: HashSet::new(),
             refs_fingerprint,
             labels,
+            head_name: String::new(),
             last_refresh: Instant::now(),
             flash_until: None,
             bell: false,
@@ -266,6 +269,7 @@ impl App {
     /// on screen forked from the mainline.
     fn load_labels(&mut self) {
         self.labels = self.repo.ref_labels();
+        self.head_name = self.repo.head_name();
         for (oid, label) in self.repo.base_labels(self.commits[0]) {
             self.labels.entry(oid).or_default().push(label);
         }
@@ -776,6 +780,37 @@ impl App {
         self.anchor.map(|a| (a.min(self.cursor), a.max(self.cursor)))
     }
 
+    /// The terminal title: repository, branch, the revisions asked for, and
+    /// what deserves attention when the window is in the background.
+    pub fn title(&self) -> String {
+        let workdir = self.repo.workdir();
+        let name = workdir.file_name().map_or_else(|| workdir.to_string_lossy(), |n| n.to_string_lossy());
+        let mut title = format!("relu: {name} [{}]", self.head_name);
+        let revs = self.rev_args.join(" ");
+        if !revs.is_empty() {
+            let mut revs: String = revs.chars().take(40).collect();
+            if revs.chars().count() < self.rev_args.join(" ").chars().count() {
+                revs.push('…');
+            }
+            title.push(' ');
+            title.push_str(&revs);
+        }
+        let state = if self.awaiting_confirmation() {
+            Some("y/n?".to_string())
+        } else if self.busy() {
+            Some("Claude answering".to_string())
+        } else if !self.fresh.is_empty() {
+            Some(format!("{} new", self.fresh.len()))
+        } else {
+            None
+        };
+        if let Some(state) = state {
+            title.push_str(" · ");
+            title.push_str(&state);
+        }
+        title
+    }
+
     /// One-line key reminder for the bottom bar.
     pub fn hints(&self) -> String {
         if let Some(hints) = self.lookup_hints() {
@@ -946,6 +981,23 @@ pub(crate) mod tests {
         assert!(asked[1].contains(lines) && asked[1].ends_with("really\n"), "the follow-up kept the lines");
         assert!(!asked[2].contains(lines) && asked[2].ends_with("and\n"));
         assert_eq!(app.asked, None);
+    }
+
+    #[test]
+    fn title_shows_repository_branch_revisions_and_what_needs_attention() {
+        let (dir, repo, second) = sample();
+        let name = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+        let git = git2::Repository::open(dir.path()).unwrap();
+        let branch = git.head().unwrap().shorthand().unwrap().to_string();
+        let mut app = App::new(repo, vec!["HEAD~1..HEAD".into()], Box::new(NoAssistant)).unwrap();
+        assert_eq!(app.title(), format!("relu: {name} [{branch}] HEAD~1..HEAD"));
+        app.fresh.insert(second);
+        assert!(app.title().ends_with(" · 1 new"));
+
+        // Leaving the branch shows up at the next refresh.
+        git.set_head_detached(second).unwrap();
+        app.reload();
+        assert!(app.title().contains(&format!("[detached at {}]", &second.to_string()[..7])), "{}", app.title());
     }
 
     #[test]
