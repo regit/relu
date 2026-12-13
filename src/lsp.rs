@@ -446,7 +446,7 @@ fn read_message(input: &mut impl BufRead) -> Option<Value> {
     Some(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-fn to_uri(path: &Path) -> String {
+pub(crate) fn to_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
     for b in path.to_string_lossy().bytes() {
         match b {
@@ -600,13 +600,13 @@ pub(crate) mod tests {
         log.lock().unwrap().iter().filter(|m| m["method"] == method).cloned().collect()
     }
 
-    fn range(line: u64, character: u64) -> Value {
+    pub(crate) fn range(line: u64, character: u64) -> Value {
         json!({ "start": { "line": line, "character": character }, "end": { "line": line, "character": character + 1 } })
     }
 
     /// A server that knows one symbol, defined at line 1 of the document
     /// it is asked about, and used at line 8.
-    fn knowing(method: &str, params: &Value) -> Option<Value> {
+    pub(crate) fn knowing(method: &str, params: &Value) -> Option<Value> {
         let uri = &params["textDocument"]["uri"];
         Some(match method {
             "initialize" => json!({ "capabilities": {} }),

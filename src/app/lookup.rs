@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifieassert!(p.refs.as_ref().is_some_and(|r| r.len() == 2 && r.iter().all(|r| !r.confirmed)));: GPL-3.0-or-later
 // Copyright (C) 2026 Eric Leblond
 
 //! Looking up a symbol seen in the diff, in a file or in an answer: pick an
@@ -666,6 +666,220 @@ mod tests {
         assert!(!app.quit && app.focus == Focus::Diff, "q closed lookups, not the pane");
     }
 
+    /// A repository with a.c: AddOne defined at line 1, used at line 8 by
+    /// Twice, and a.h declaring it. The cursor is on the use.
+    fn add_one(assistant: Box<dyn crate::assistant::Assistant>) -> (tempfile::TempDir, App, Oid) {
+        let dir = tempfile::tempdir().unwrap();
+        let git = git2::Repository::init(dir.path()).unwrap();
+        std::fs::write(dir.path().join("a.h"), "int AddOne(int v);\n").unwrap();
+        let file = dir.path().join("a.c");
+        std::fs::write(&file, "/* Adds one. */\nint AddOne(int v)\n{\n    return v + 1;\n}\n").unwrap();
+        commit(&git, "add AddOne\n");
+        let more = "\nint Twice(int v)\n{\n    return AddOne(AddOne(v));\n}\n";
+        std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + more).unwrap();
+        let second = commit(&git, "add Twice\n");
+        let mut app = App::new(Repo::open(dir.path()).unwrap(), Vec::new(), assistant).unwrap();
+        app.highlighter = None;
+        app.focus = Focus::Diff;
+        app.cursor = app.diff.lines.iter().position(|l| l.text.contains("return AddOne")).unwrap();
+        (dir, app, second)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Take in answers until no language server owes one.
+    fn settle(app: &mut App) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.lookup_pending() {
+            app.poll_lookup();
+            assert!(std::time::Instant::now() < deadline, "the language server did not answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn peek(app: &App) -> &Peek {
+        match app.lookup.stack.last() {
+            Some(Screen::Peek(peek)) => peek,
+            _ => panic!("no peek"),
+        }
+    }
+
+    fn use_server(app: &mut App, start: fn(Server, &Path) -> anyhow::Result<crate::lsp::Connection>) {
+        app.lookup.lsp = Some(Lsp::with_start(app.repo.workdir(), start));
+    }
+
+    fn knowing(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
+        crate::lsp::tests::fake(server, root, crate::lsp::tests::knowing).0
+    }
+
+    #[test]
+    fn a_language_server_answer_replaces_the_text_search() {
+        let (_dir, mut app, second) = add_one(Box::new(NoAssistant));
+        use_server(&mut app, knowing);
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(peek(&app).pending.as_deref(), Some("asking clangd"));
+        assert!(app.lookup_pending());
+        settle(&mut app);
+
+        let p = peek(&app);
+        assert_eq!((p.source.as_str(), p.hover.as_deref()), ("clangd", Some("Adds one.")));
+        let defs: Vec<(&str, usize, Option<Oid>)> = p.defs.iter().map(|d| (d.path.as_str(), d.line, d.rev)).collect();
+        assert_eq!(defs, [("a.c", 1, Some(second))], "the server read the file of the commit");
+
+        // The uses it knows are confirmed.
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(peek(&app).refs_pending.as_deref(), Some("asking clangd"));
+        settle(&mut app);
+        let p = peek(&app);
+        let refs = p.refs.as_ref().unwrap();
+        // The prototype in a.h only matches by name: the server did not confirm it.
+        assert_eq!(p.refs_source, "clangd and text search");
+        let uses: Vec<(&str, usize, bool)> = refs.iter().map(|r| (r.path.as_str(), r.line, r.confirmed)).collect();
+        assert_eq!(uses, [("a.c", 8, true), ("a.h", 0, false)]);
+        assert_eq!(refs[0].text.trim(), "return AddOne(AddOne(v));");
+        // Asked once: r again only switches views.
+        press(&mut app, KeyCode::Char('r'));
+        press(&mut app, KeyCode::Char('r'));
+        assert!(!app.lookup_pending() && peek(&app).show_refs);
+    }
+
+    fn declaring(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
+        let header = crate::lsp::to_uri(&root.join("a.h"));
+        crate::lsp::tests::fake(server, root, move |method, params| match method {
+            "textDocument/definition" => {
+                Some(serde_json::json!({ "uri": header, "range": crate::lsp::tests::range(0, 4) }))
+            }
+            _ => crate::lsp::tests::knowing(method, params),
+        })
+        .0
+    }
+
+    #[test]
+    fn a_declaration_from_the_server_keeps_the_definition_found_by_text() {
+        let (_dir, mut app, second) = add_one(Box::new(NoAssistant));
+        use_server(&mut app, declaring);
+        press(&mut app, KeyCode::Char('d'));
+        settle(&mut app);
+        let p = peek(&app);
+        assert_eq!(p.source, "clangd and text search");
+        let defs: Vec<(&str, usize, Option<Oid>, bool)> =
+            p.defs.iter().map(|d| (d.path.as_str(), d.line, d.rev, d.declaration)).collect();
+        assert_eq!(defs, [("a.c", 1, Some(second), false), ("a.h", 0, None, true)], "definitions first");
+
+        // Tab chooses the next definition, Enter opens it: a.h on disk.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(peek(&app).chosen, 1);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(peek(&app).chosen, 1);
+        press(&mut app, KeyCode::Enter);
+        let Some(Screen::File(file)) = app.lookup.stack.last() else { panic!("no file view") };
+        assert_eq!((file.path.as_str(), file.rev, file.cursor), ("a.h", None, 0));
+        assert_eq!(app.lookup_hints().unwrap(), "j/k move  h/l scroll  d look up a symbol of this line  q/Esc back");
+    }
+
+    fn missing(server: Server, _: &Path) -> anyhow::Result<crate::lsp::Connection> {
+        anyhow::bail!("cannot run {}", server.name())
+    }
+
+    fn ignorant(server: Server, root: &Path) -> anyhow::Result<crate::lsp::Connection> {
+        crate::lsp::tests::fake(server, root, |method, params| match method {
+            "initialize" => crate::lsp::tests::knowing(method, params),
+            _ => Some(serde_json::Value::Null),
+        })
+        .0
+    }
+
+    #[test]
+    fn the_text_search_stays_when_the_server_fails_or_knows_nothing() {
+        for (start, says, about_uses) in [
+            (
+                missing as fn(Server, &Path) -> anyhow::Result<crate::lsp::Connection>,
+                "text search; clangd: cannot run clangd",
+                "text search; clangd: cannot run clangd",
+            ),
+            (ignorant, "text search; clangd knows nothing about it", "text search; clangd knows no use of it"),
+        ] {
+            let (_dir, mut app, _) = add_one(Box::new(NoAssistant));
+            use_server(&mut app, start);
+            press(&mut app, KeyCode::Char('d'));
+            settle(&mut app);
+            assert_eq!((peek(&app).source.as_str(), peek(&app).defs.len()), (says, 2));
+            press(&mut app, KeyCode::Char('r'));
+            settle(&mut app);
+            let p = peek(&app);
+            assert_eq!(p.refs_source, about_uses);
+            assert_eq!(p.refs.as_ref().map(|r| (r.len(), r[0].confirmed)), Some((1, false)));
+        }
+    }
+
+    #[test]
+    fn screens_answer_their_keys() {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_dir, mut app, _) = add_one(Box::new(crate::app::tests::Recorder(asked.clone())));
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(
+            app.lookup_hints().unwrap(),
+            "j/k scroll  r references  Tab next definition  Enter open file  e ask Claude  q/Esc back"
+        );
+        // Uses: j/k choose among them.
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.lookup_hints().unwrap(), "j/k choose  Enter open file  r back to the definition  q/Esc back");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(peek(&app).ref_chosen, 0, "there is one use only");
+        press(&mut app, KeyCode::Char('r'));
+
+        // The file view moves its cursor and scrolls sideways.
+        press(&mut app, KeyCode::Enter);
+        for (code, cursor, x) in [
+            (KeyCode::Char('j'), 2, 0),
+            (KeyCode::Char('G'), 9, 0),
+            (KeyCode::Char('l'), 9, 8),
+            (KeyCode::Right, 9, 16),
+            (KeyCode::Char('h'), 9, 8),
+            (KeyCode::Left, 9, 0),
+            (KeyCode::Left, 9, 0),
+        ] {
+            press(&mut app, code);
+            let Some(Screen::File(file)) = app.lookup.stack.last() else { panic!("no file view") };
+            assert_eq!((file.cursor, file.x), (cursor, x), "after {code:?}");
+        }
+        // Nothing to look up on the last line.
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.status, "no identifier to look up here");
+        press(&mut app, KeyCode::Esc);
+
+        // e asks Claude about the symbol and closes the lookup.
+        press(&mut app, KeyCode::Char('e'));
+        app.poll_assistant();
+        assert!(app.lookup.stack.is_empty());
+        assert!(asked.borrow()[0].contains("Explain `AddOne`"), "{}", asked.borrow()[0]);
+    }
+
+    #[test]
+    fn symbols_quoted_in_the_answer_can_be_looked_up() {
+        use ratatui::style::Style;
+        use ratatui::text::Span;
+        let (_dir, mut app, second) = add_one(Box::new(NoAssistant));
+        app.focus = Focus::Chat;
+        let code = Style::new().fg(markdown::CODE_FG);
+        let lines = vec![
+            Line::from(vec![Span::raw("It calls "), Span::styled("AddOne(v)", code), Span::raw(" twice.")]),
+            Line::from(vec![Span::styled("AddOne", code), Span::raw(" and "), Span::styled("Twice", code)]),
+        ];
+        app.chat_cache = Some(((second, 0, 0), lines));
+        app.chat_view.height = 10;
+        let names: Vec<String> = app.candidates().unwrap().into_iter().map(|c| c.name).collect();
+        // Once each; one-letter names are not offered.
+        assert_eq!(names, ["AddOne", "Twice"]);
+        // Without a position, the peek finds the definition by text.
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!((peek(&app).symbol.as_str(), peek(&app).defs.len()), ("AddOne", 2));
+    }
     #[test]
     fn several_candidates_are_picked_by_letter() {
         let dir = tempfile::tempdir().unwrap();

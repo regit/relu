@@ -914,7 +914,7 @@ pub(crate) mod tests {
     }
 
     /// Records the prompts it is asked and answers nothing.
-    struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    pub(crate) struct Recorder(pub(crate) std::rc::Rc<std::cell::RefCell<Vec<String>>>);
 
     impl Assistant for Recorder {
         fn ask(&self, request: Request) -> Result<Running> {
