@@ -256,6 +256,11 @@ impl App {
     }
 
     /// True while a request is in flight (for any commit).
+    /// How the assistant is called on screen.
+    pub fn assistant_name(&self) -> &'static str {
+        self.assistant.name()
+    }
+
     pub fn busy(&self) -> bool {
         self.running.is_some()
     }
@@ -548,7 +553,7 @@ impl App {
     /// pane shows for it.
     fn ask(&mut self, scope: Scope, label: String, question: &str) {
         if self.running.is_some() {
-            self.status = "Claude is still answering (Esc to cancel)".into();
+            self.status = format!("{} is still answering (Esc to cancel)", self.assistant.name());
             return;
         }
         let Some(detail) = &self.detail else {
@@ -914,7 +919,7 @@ impl App {
         let state = if self.awaiting_confirmation() {
             Some("y/n?".to_string())
         } else if self.busy() {
-            Some("Claude answering".to_string())
+            Some(format!("{} answering", self.assistant.name()))
         } else if !self.fresh.is_empty() {
             Some(format!("{} new", self.fresh.len()))
         } else {
@@ -933,7 +938,10 @@ impl App {
             return hints;
         }
         if self.awaiting_confirmation() {
-            return "Claude resolved a conflict (see its pane): y keep the resolution and go on  n drop the fix".into();
+            return format!(
+                "{} resolved a conflict (see its pane): y keep the resolution and go on  n drop the fix",
+                self.assistant.name()
+            );
         }
         let common = "a ask  f fix  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
         match self.focus {

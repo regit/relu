@@ -19,9 +19,10 @@ use crate::text::{expand_tabs, wrap};
 
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     let light = app.light;
+    let name = app.assistant_name();
     match app.lookup.stack.last_mut() {
         Some(Screen::File(file)) => draw_file(f, file, area, light),
-        Some(Screen::Peek(peek)) => draw_peek(f, peek, centered(area, 90, 85), app.highlighter.as_ref()),
+        Some(Screen::Peek(peek)) => draw_peek(f, peek, centered(area, 90, 85), app.highlighter.as_ref(), name),
         None => {}
     }
     if let Some(candidates) = &app.lookup.picker {
@@ -131,7 +132,7 @@ fn reference_lines(peek: &Peek, width: usize) -> Vec<Line<'static>> {
 
 const REFS_HEADER: usize = 2;
 
-fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> Vec<Line<'static>> {
+fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>, assistant: &str) -> Vec<Line<'static>> {
     if peek.show_refs {
         return reference_lines(peek, width);
     }
@@ -146,7 +147,7 @@ fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> V
         lines.push(Line::raw(""));
     }
     if peek.defs.is_empty() && peek.pending.is_none() {
-        let text = format!("No definition of {} found. Press e to ask Claude about it.", peek.symbol);
+        let text = format!("No definition of {} found. Press e to ask {} about it.", peek.symbol, assistant);
         lines.extend(wrap(&text, width).into_iter().map(|l| Line::styled(l, dim)));
     }
     for (i, def) in peek.defs.iter().enumerate() {
@@ -186,7 +187,7 @@ fn peek_lines(peek: &Peek, width: usize, highlighter: Option<&Highlighter>) -> V
     lines
 }
 
-fn draw_peek(f: &mut Frame, peek: &mut Peek, area: Rect, highlighter: Option<&Highlighter>) {
+fn draw_peek(f: &mut Frame, peek: &mut Peek, area: Rect, highlighter: Option<&Highlighter>, assistant: &str) {
     let title = match peek.show_refs {
         true => format!(" Uses of {} ({}) ", peek.symbol, peek.refs_source),
         false => format!(" {} ({}) ", peek.symbol, peek.source),
@@ -195,7 +196,7 @@ fn draw_peek(f: &mut Frame, peek: &mut Peek, area: Rect, highlighter: Option<&Hi
     let inner = block.inner(area);
     let (width, height) = (inner.width as usize, inner.height as usize);
     if peek.rendered.as_ref().is_none_or(|(w, _)| *w != width) {
-        peek.rendered = Some((width, peek_lines(peek, width, highlighter)));
+        peek.rendered = Some((width, peek_lines(peek, width, highlighter, assistant)));
     }
     let lines = &peek.rendered.as_ref().unwrap().1;
     peek.view.height = height;
@@ -267,8 +268,8 @@ mod tests {
         (0..30).map(|y| (0..110).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n").collect()
     }
 
-    fn titles(app: &App) -> Vec<&'static str> {
-        app.help().iter().map(|s| s.title).collect()
+    fn titles(app: &App) -> Vec<String> {
+        app.help().into_iter().map(|s| s.title).collect()
     }
 
     #[test]

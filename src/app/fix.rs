@@ -48,7 +48,7 @@ impl App {
     /// says, about `scope`.
     pub(super) fn start_fix(&mut self, scope: Scope, request: &str) {
         if self.running.is_some() || self.fix.is_some() {
-            self.status = "Claude is busy (Esc to cancel)".into();
+            self.status = format!("{} is busy (Esc to cancel)", self.assistant.name());
             return;
         }
         let Some(detail) = &self.detail else { return };
@@ -126,7 +126,7 @@ impl App {
                         self.fix.as_mut().unwrap().fix = Some(fix);
                         self.replay();
                     }
-                    Ok(None) => self.drop_fix("Claude changed nothing"),
+                    Ok(None) => self.drop_fix(&format!("{} changed nothing", self.assistant.name())),
                     Err(e) => self.drop_fix(&format!("cannot commit the fix: {e:#}")),
                 }
             }
@@ -170,7 +170,7 @@ impl App {
                         self.fix = Some(FixJob { stage: Stage::Resolving { commit, files }, ..job });
                     } else {
                         self.fix = Some(job);
-                        self.drop_fix("cannot ask Claude to resolve the conflict");
+                        self.drop_fix(&format!("cannot ask {} to resolve the conflict", self.assistant.name()));
                     }
                     return;
                 }
@@ -229,7 +229,7 @@ impl App {
     /// `S`: squash the commit on screen into its parent, at the second press.
     pub(super) fn squash_key(&mut self, armed: Option<Oid>) {
         if self.running.is_some() || self.fix.is_some() {
-            self.status = "Claude is busy (Esc to cancel)".into();
+            self.status = format!("{} is busy (Esc to cancel)", self.assistant.name());
             return;
         }
         let oid = self.current_oid();
@@ -395,7 +395,7 @@ mod tests {
         // The resolution came back at once: it waits for the user.
         assert!(app.awaiting_confirmation());
         let help = app.help();
-        assert_eq!((help[0].title, help[0].keys[0].0), ("Claude resolved a conflict", "y"));
+        assert_eq!((help[0].title.as_str(), help[0].keys[0].0), ("Claude resolved a conflict", "y"));
         assert!(prompts.borrow()[1].contains("conflicts in: f.txt"));
         assert_eq!(app.current_oid(), ids[0], "the conversation is on screen");
         assert!(app.session().unwrap().turns[1].answer.contains("+Bee"));

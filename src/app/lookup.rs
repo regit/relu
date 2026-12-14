@@ -203,7 +203,7 @@ impl App {
         let mut candidates = match self.candidates() {
             Ok(candidates) => candidates,
             Err(why) => {
-                self.status = why.into();
+                self.status = why.replace("Claude", self.assistant.name());
                 return;
             }
         };
@@ -457,7 +457,10 @@ impl App {
                 "j/k choose  Enter open file  r back to the definition  q/Esc back".into()
             }
             Screen::Peek(_) => {
-                "j/k scroll  r references  Tab next definition  Enter open file  e ask Claude  q/Esc back".into()
+                format!(
+                    "j/k scroll  r references  Tab next definition  Enter open file  e ask {}  q/Esc back",
+                    self.assistant.name()
+                )
             }
             Screen::File(_) => "j/k move  h/l scroll  d look up a symbol of this line  q/Esc back".into(),
         })

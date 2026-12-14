@@ -21,7 +21,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         if !lines.is_empty() {
             lines.push(Line::raw(""));
         }
-        lines.push(Line::styled(section.title, Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        lines.push(Line::styled(section.title.as_str(), Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
         for (key, what) in &section.keys {
             lines.push(Line::from(vec![
                 Span::styled(format!(" {key:<key_width$}"), Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),

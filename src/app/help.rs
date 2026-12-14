@@ -7,12 +7,12 @@ use super::lookup::Screen;
 use super::{App, Focus};
 
 pub struct Section {
-    pub title: &'static str,
+    pub title: String,
     pub keys: Vec<(&'static str, String)>,
 }
 
 fn section(title: &'static str, keys: &[(&'static str, &str)]) -> Section {
-    Section { title, keys: keys.iter().map(|(k, d)| (*k, d.to_string())).collect() }
+    Section { title: title.into(), keys: keys.iter().map(|(k, d)| (*k, d.to_string())).collect() }
 }
 
 const MOVE: (&str, &str) = ("j/k  ↓/↑", "one line down / up");
@@ -46,7 +46,18 @@ impl App {
     }
 
     /// The shortcuts available in the current context, most specific first.
+    /// The texts say Claude: they are given the name of the assistant in use.
     pub fn help(&self) -> Vec<Section> {
+        let name = self.assistant.name();
+        let mut sections = self.help_as_claude();
+        for s in &mut sections {
+            s.title = s.title.replace("Claude", name);
+            s.keys.iter_mut().for_each(|(_, what)| *what = what.replace("Claude", name));
+        }
+        sections
+    }
+
+    fn help_as_claude(&self) -> Vec<Section> {
         if self.awaiting_confirmation() {
             let keys = [
                 ("y", "keep the resolution shown in the Claude pane and go on"),
@@ -193,7 +204,11 @@ impl App {
         anywhere.push(("Q  Ctrl-c", "quit".into()));
         anywhere.push(("?", "this help".into()));
 
-        vec![pane, Section { title: "Claude", keys: claude }, Section { title: "Anywhere", keys: anywhere }]
+        vec![
+            pane,
+            Section { title: "Claude".into(), keys: claude },
+            Section { title: "Anywhere".into(), keys: anywhere },
+        ]
     }
 }
 
@@ -232,6 +247,33 @@ mod tests {
         assert_eq!(app.help()[0].title, "Diff, selecting lines");
         assert_eq!(describe(&app, "a").unwrap(), "ask a question about the selected lines");
         assert_eq!(describe(&app, "Esc").unwrap(), "drop the selection");
+    }
+
+    /// An assistant called otherwise than Claude.
+    struct OpenCode;
+
+    impl crate::assistant::Assistant for OpenCode {
+        fn ask(&self, _: crate::assistant::Request) -> anyhow::Result<crate::assistant::Running> {
+            anyhow::bail!("no assistant in tests")
+        }
+
+        fn name(&self) -> &'static str {
+            "OpenCode"
+        }
+    }
+
+    #[test]
+    fn texts_name_the_assistant_in_use() {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(OpenCode)).unwrap();
+        app.focus = Focus::Chat;
+        let help = app.help();
+        assert_eq!(help[0].title, "OpenCode pane");
+        assert_eq!(help[1].title, "OpenCode");
+        let texts = help.iter().flat_map(|s| s.keys.iter().map(|(_, what)| what.as_str()));
+        assert!(texts.clone().any(|what| what == "show the OpenCode pane"));
+        assert!(!texts.chain(help.iter().map(|s| s.title.as_str())).any(|t| t.contains("Claude")));
+        assert_eq!(app.assistant_name(), "OpenCode");
     }
 
     #[test]

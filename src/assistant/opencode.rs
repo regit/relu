@@ -57,6 +57,10 @@ impl OpenCodeCli {
 }
 
 impl Assistant for OpenCodeCli {
+    fn name(&self) -> &'static str {
+        "OpenCode"
+    }
+
     fn ask(&self, request: Request) -> Result<Running> {
         let (url, password) = self.server(&request.cwd)?;
         // relu names the sessions it creates, so it can interrupt one

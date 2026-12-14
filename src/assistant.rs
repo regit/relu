@@ -67,6 +67,11 @@ impl Running {
 
 pub trait Assistant {
     fn ask(&self, request: Request) -> anyhow::Result<Running>;
+
+    /// How relu calls it on screen.
+    fn name(&self) -> &'static str {
+        "Claude"
+    }
 }
 
 /// Feed `prompt` to a spawned agent CLI through its stdin (it can be far too

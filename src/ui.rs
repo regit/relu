@@ -366,7 +366,8 @@ fn chat_lines(session: Option<&Session>, width: usize, highlighter: Option<&High
 
 fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     let answering = app.session().is_some_and(|s| s.turns.last().is_some_and(|t| !t.done));
-    let title = if answering { " Claude (answering, Esc to cancel) " } else { " Claude " };
+    let name = app.assistant_name();
+    let title = if answering { format!(" {name} (answering, Esc to cancel) ") } else { format!(" {name} ") };
     let block = block(title, app.focus == Focus::Chat);
     let inner = block.inner(area);
     let (width, height) = (inner.width as usize, inner.height as usize);
