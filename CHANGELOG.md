@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.21.0] - 2026-12-14
+
+### Added
+
+- Local models (#1). `--assistant opencode` asks
+  [OpenCode](https://opencode.ai) instead of Claude Code, with any model it
+  knows, such as `--model ollama/qwen3-coder` from a local Ollama. relu runs
+  one `opencode serve` of its own for the session, so the model stays loaded
+  between questions, with two agents of its own: one that may only read, one
+  that may also edit, for `f`. The README also tells how to point Claude Code
+  itself at Ollama.
+- The pane, the help and the messages name the assistant in use.
+
 ## [0.20.1] - 2026-12-14
 
 ### Fixed

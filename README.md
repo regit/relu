@@ -24,8 +24,9 @@ right after the one under review, ready to be reviewed and squashed in.
 
 ## Installation
 
-relu needs `git` and the [Claude Code](https://claude.com/claude-code) `claude`
-command on the `PATH`.
+relu needs `git` and a coding agent on the `PATH`: the
+[Claude Code](https://claude.com/claude-code) `claude` command, or
+[OpenCode](https://opencode.ai) `opencode` (see [Local models](#local-models)).
 
 - **Prebuilt binary**, for Linux (x86_64, aarch64; static) and macOS (Intel,
   Apple Silicon): `cargo binstall relu-review`, or download the archive for
@@ -40,7 +41,7 @@ command on the `PATH`.
 ## Usage
 
 ```
-relu [-C <repo>] [--model <model>] [<revisions and git rev-list options>]
+relu [-C <repo>] [--assistant claude|opencode] [--model <model>] [<revisions and git rev-list options>]
 
 relu                              # history of HEAD
 relu origin/master..my-branch     # a patch series
@@ -53,6 +54,37 @@ reviewed repository with read-only tools (file reading, search, `git show`,
 `git log`, `git blame`…), so it can look at the code around a change but cannot
 modify anything. Each commit has its own conversation: follow-up questions
 keep their context for as long as relu runs.
+
+### Local models
+
+To keep the code on your machine, run the model with [Ollama](https://ollama.com),
+with a context window of 64k tokens or more
+(`OLLAMA_CONTEXT_LENGTH=65536 ollama serve`), through either agent:
+
+- **Claude Code**: Ollama speaks the Anthropic API, so pointing `claude` at it
+  is enough:
+
+  ```
+  ANTHROPIC_BASE_URL=http://localhost:11434 ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= \
+    relu --model qwen3-coder
+  ```
+
+- **OpenCode**, which finds a local Ollama by itself:
+
+  ```
+  relu --assistant opencode --model ollama/qwen3-coder
+  ```
+
+  relu starts one `opencode serve` of its own on the first question and stops
+  it on exit, so the model stays loaded between questions. It adds two agents
+  to your OpenCode configuration for that server only: one that reads (files,
+  search, `git show`, `git log`, `git blame`, `git diff`, `git grep`,
+  `git ls-files`), one that may also edit, for `f`. Everything else is
+  denied, and nothing is asked. Its sessions are archived, out of your
+  session list. Without `--model`, OpenCode uses its configured one.
+
+The pane, the help and the messages then name the assistant in use.
+Small models answer, but read the code around a change less well.
 
 The commit list shows where branches and tags are: `[branch]` (bold for the
 checked-out one), `<tag>` and `{remote/branch}`.
