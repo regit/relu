@@ -25,7 +25,7 @@ use crossterm::terminal::SetTitle;
 use ratatui::DefaultTerminal;
 
 use app::App;
-use assistant::ClaudeCli;
+use assistant::{Assistant, ClaudeCli, OpenCodeCli};
 
 /// Review git history commit by commit, tig style, with Claude at hand to
 /// explain a commit or the lines you select.
@@ -36,13 +36,22 @@ struct Cli {
     #[arg(short = 'C', long, value_name = "PATH")]
     repo: Option<PathBuf>,
 
-    /// Model used by Claude (default: the one Claude Code is configured with)
+    /// Coding agent that answers and changes the code
+    #[arg(long, value_enum, default_value_t = Backend::Claude)]
+    assistant: Backend,
+
+    /// Model used by the assistant (default: the one it is configured with).
+    /// With OpenCode, as provider/model (e.g. ollama/qwen3-coder)
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,
 
     /// Claude Code executable
     #[arg(long, value_name = "PROGRAM", default_value = "claude")]
     claude: String,
+
+    /// OpenCode executable
+    #[arg(long, value_name = "PROGRAM", default_value = "opencode")]
+    opencode: String,
 
     /// Do not watch the repository for new commits
     #[arg(long)]
@@ -75,11 +84,22 @@ struct Cli {
     revs: Vec<String>,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Backend {
+    /// Claude Code (`claude`)
+    Claude,
+    /// OpenCode (`opencode`), which also runs local models through Ollama
+    Opencode,
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let repo = git::Repo::open(cli.repo.as_deref().unwrap_or(".".as_ref()))?;
-    let assistant = ClaudeCli { program: cli.claude, model: cli.model };
-    let mut app = App::new(repo, cli.revs, Box::new(assistant))?;
+    let assistant: Box<dyn Assistant> = match cli.assistant {
+        Backend::Claude => Box::new(ClaudeCli { program: cli.claude, model: cli.model }),
+        Backend::Opencode => Box::new(OpenCodeCli::new(cli.opencode, cli.model)),
+    };
+    let mut app = App::new(repo, cli.revs, assistant)?;
     if cli.no_highlight {
         app.highlighter = None;
     }

@@ -9,8 +9,10 @@
 //! code: it then edits a worktree of its own.
 
 mod claude;
+mod opencode;
 
 pub use claude::ClaudeCli;
+pub use opencode::OpenCodeCli;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
