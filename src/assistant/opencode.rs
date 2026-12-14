@@ -12,6 +12,7 @@
 //! one would answer.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -36,12 +37,20 @@ pub struct OpenCodeCli {
     pub program: String,
     /// As `provider/model`, e.g. `ollama/qwen3-coder`.
     pub model: Option<String>,
+    /// Set in the environment of its processes.
+    pub env: BTreeMap<String, String>,
     server: RefCell<Option<Server>>,
 }
 
 impl OpenCodeCli {
     pub fn new(program: String, model: Option<String>) -> Self {
-        Self { program, model, server: RefCell::new(None) }
+        Self { program, model, env: BTreeMap::new(), server: RefCell::new(None) }
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.envs(&self.env);
+        cmd
     }
 
     /// The running server, started (again, if it died) when needed.
@@ -49,7 +58,7 @@ impl OpenCodeCli {
         let mut server = self.server.borrow_mut();
         if server.as_mut().is_none_or(|s| !matches!(s.child.try_wait(), Ok(None))) {
             *server = None;
-            *server = Some(Server::start(&self.program, cwd)?);
+            *server = Some(Server::start(self.command(), &self.program, cwd)?);
         }
         let s = server.as_ref().unwrap();
         Ok((s.url.clone(), s.password.clone()))
@@ -71,7 +80,7 @@ impl Assistant for OpenCodeCli {
             // prompt to give `opencode run`.
             None => (new_session_id(), format!("{}\n\n{}", request.system, request.prompt)),
         };
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = self.command();
         in_dir(&mut cmd, &request.cwd);
         cmd.env("OPENCODE_PASSWORD", &password)
             .args(["run", "--server", &url, "--format", "json", "--session", &session, "--archived"])
@@ -81,12 +90,12 @@ impl Assistant for OpenCodeCli {
         }
         let child = spawn(&mut cmd, &self.program)?;
 
-        let (program, id) = (self.program.clone(), session.clone());
+        let (program, env, id) = (self.program.clone(), self.env.clone(), session.clone());
         let interrupt = move || {
             // Stopping the client leaves the server answering.
             let path = format!("/api/session/{id}/interrupt");
             let mut cmd = Command::new(&program);
-            cmd.env("OPENCODE_PASSWORD", &password).args(["api", "--server", &url, "POST", &path]);
+            cmd.envs(&env).env("OPENCODE_PASSWORD", &password).args(["api", "--server", &url, "POST", &path]);
             if let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
                 thread::spawn(move || child.wait());
             }
@@ -113,9 +122,8 @@ struct Server {
 }
 
 impl Server {
-    fn start(program: &str, cwd: &Path) -> Result<Self> {
+    fn start(mut cmd: Command, program: &str, cwd: &Path) -> Result<Self> {
         let password = uuid::Uuid::new_v4().simple().to_string();
-        let mut cmd = Command::new(program);
         in_dir(&mut cmd, cwd);
         cmd.env("OPENCODE_SERVER_PASSWORD", &password).env("OPENCODE_CONFIG_CONTENT", config().to_string()).args([
             "serve",
@@ -326,15 +334,17 @@ mod tests {
         let body = format!(
             r#"log={log}
 case "$1" in
-serve) echo "$OPENCODE_SERVER_PASSWORD $OPENCODE_CONFIG_CONTENT" >> $log/starts; echo $$ > $log/serve.pid
+serve) echo "$OPENCODE_SERVER_PASSWORD $OPENCODE_CONFIG_CONTENT" >> $log/starts; echo "$RELU_TEST" > $log/serve.env; echo $$ > $log/serve.pid
   echo 'Server listening on http://127.0.0.1:4096'; exec sleep 30 ;;
-run) printf '%s\n' "$@" > args; echo "$OPENCODE_PASSWORD" > password; cat > prompt
+run) printf '%s\n' "$@" > args; echo "$OPENCODE_PASSWORD $RELU_TEST" > password; cat > prompt
 {run_body} ;;
-api) echo "$OPENCODE_PASSWORD $*" >> $log/api ;;
+api) echo "$RELU_TEST $OPENCODE_PASSWORD $*" >> $log/api ;;
 esac"#,
             log = dir.display()
         );
-        OpenCodeCli::new(fake_program(dir, "opencode", &body), Some("ollama/qwen3".into()))
+        let mut opencode = OpenCodeCli::new(fake_program(dir, "opencode", &body), Some("ollama/qwen3".into()));
+        opencode.env = [("RELU_TEST".into(), "1".into())].into();
+        opencode
     }
 
     #[cfg(unix)]
@@ -366,7 +376,8 @@ esac"#,
         assert_eq!(after(&first, "--server"), "http://127.0.0.1:4096");
         let starts = std::fs::read_to_string(dir.path().join("starts")).unwrap();
         let (password, config) = starts.trim().split_once(' ').unwrap();
-        assert_eq!(read("password").trim(), password);
+        assert_eq!(read("password").trim(), format!("{password} 1"), "with the configured environment");
+        assert_eq!(std::fs::read_to_string(dir.path().join("serve.env")).unwrap(), "1\n");
         assert_eq!(serde_json::from_str::<Value>(config).unwrap(), super::config());
 
         // A follow-up, and a change: the same server.
@@ -418,7 +429,11 @@ esac"#,
             wait += 1;
         }
         let api = std::fs::read_to_string(api).unwrap();
-        assert!(api.ends_with("api --server http://127.0.0.1:4096 POST /api/session/ses_9/interrupt\n"), "{api}");
+        assert!(
+            api.starts_with("1 ")
+                && api.ends_with("api --server http://127.0.0.1:4096 POST /api/session/ses_9/interrupt\n"),
+            "{api}"
+        );
         // Not installed.
         let missing = OpenCodeCli::new("relu-test-no-opencode".into(), None);
         let error = missing.ask(request(work.path(), false, None)).err().unwrap();

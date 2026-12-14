@@ -3,6 +3,7 @@
 
 //! The `claude` CLI (Claude Code) in headless mode, one process per question.
 
+use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
@@ -25,12 +26,15 @@ const EDIT_DENIED_TOOLS: &str = "NotebookEdit";
 pub struct ClaudeCli {
     pub program: String,
     pub model: Option<String>,
+    /// Set in the environment of its processes.
+    pub env: BTreeMap<String, String>,
 }
 
 impl Assistant for ClaudeCli {
     fn ask(&self, request: Request) -> Result<Running> {
         let mut cmd = Command::new(&self.program);
-        cmd.current_dir(&request.cwd)
+        cmd.envs(&self.env)
+            .current_dir(&request.cwd)
             .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
             .args(["--tools", if request.edit { EDIT_AVAILABLE_TOOLS } else { AVAILABLE_TOOLS }])
             .args(["--allowedTools", if request.edit { EDIT_ALLOWED_TOOLS } else { ALLOWED_TOOLS }])
@@ -127,7 +131,11 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_claude(dir: &std::path::Path, body: &str) -> ClaudeCli {
-        ClaudeCli { program: fake_program(dir, "claude", body), model: Some("opus".into()) }
+        ClaudeCli {
+            program: fake_program(dir, "claude", body),
+            model: Some("opus".into()),
+            env: [("RELU_TEST".into(), "1".into())].into(),
+        }
     }
 
     fn request(cwd: &std::path::Path, edit: bool) -> Request {
@@ -140,7 +148,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let claude = fake_claude(
             dir.path(),
-            r#"printf '%s\n' "$@" > args; cat > prompt
+            r#"printf '%s\n' "$@" > args; echo "$RELU_TEST" > env; cat > prompt
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
 echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"It adds."}}}'
 echo '{"type":"result","subtype":"success","is_error":false}'"#,
@@ -158,6 +166,7 @@ echo '{"type":"result","subtype":"success","is_error":false}'"#,
         let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
         assert_eq!((after("--tools"), after("--disallowedTools")), (AVAILABLE_TOOLS, DENIED_TOOLS));
         assert_eq!((after("--resume"), after("--model"), after("--append-system-prompt")), ("s0", "opus", "Be brief."));
+        assert_eq!(std::fs::read_to_string(work.path().join("env")).unwrap(), "1\n", "the configured environment");
 
         // Asked to change the code, it may edit.
         let running = claude.ask(request(work.path(), true)).unwrap();
@@ -187,7 +196,7 @@ echo '{"type":"result","subtype":"success","is_error":false}'"#,
         let [Event::Done { error: Some(error) }] = &events(&running)[..] else { panic!("no error") };
         assert!(error.starts_with("claude exited without an answer"), "{error}");
         // Not installed.
-        let missing = ClaudeCli { program: "relu-test-no-claude".into(), model: None };
+        let missing = ClaudeCli { program: "relu-test-no-claude".into(), model: None, env: BTreeMap::new() };
         let error = missing.ask(request(work, false)).err().unwrap();
         assert_eq!(error.to_string(), "cannot run `relu-test-no-claude` (is Claude Code installed?)");
     }

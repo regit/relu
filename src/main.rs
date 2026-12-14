@@ -3,6 +3,7 @@
 
 mod app;
 mod assistant;
+mod config;
 mod git;
 mod highlight;
 mod lsp;
@@ -26,9 +27,13 @@ use ratatui::DefaultTerminal;
 
 use app::App;
 use assistant::{Assistant, ClaudeCli, OpenCodeCli};
+use config::{Backend, Config};
 
 /// Review git history commit by commit, tig style, with Claude at hand to
 /// explain a commit or the lines you select.
+///
+/// Defaults for the options can be kept in ~/.config/relu/config.toml (see
+/// the README); the command line wins over them.
 #[derive(Parser)]
 #[command(name = "relu", version, about)]
 struct Cli {
@@ -36,22 +41,26 @@ struct Cli {
     #[arg(short = 'C', long, value_name = "PATH")]
     repo: Option<PathBuf>,
 
-    /// Coding agent that answers and changes the code
-    #[arg(long, value_enum, default_value_t = Backend::Claude)]
-    assistant: Backend,
+    /// Configuration file (default: $XDG_CONFIG_HOME/relu/config.toml, if any)
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    /// Coding agent that answers and changes the code [default: claude]
+    #[arg(long, value_enum)]
+    assistant: Option<Backend>,
 
     /// Model used by the assistant (default: the one it is configured with).
     /// With OpenCode, as provider/model (e.g. ollama/qwen3-coder)
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,
 
-    /// Claude Code executable
-    #[arg(long, value_name = "PROGRAM", default_value = "claude")]
-    claude: String,
+    /// Claude Code executable [default: claude]
+    #[arg(long, value_name = "PROGRAM")]
+    claude: Option<String>,
 
-    /// OpenCode executable
-    #[arg(long, value_name = "PROGRAM", default_value = "opencode")]
-    opencode: String,
+    /// OpenCode executable [default: opencode]
+    #[arg(long, value_name = "PROGRAM")]
+    opencode: Option<String>,
 
     /// Do not watch the repository for new commits
     #[arg(long)]
@@ -84,36 +93,77 @@ struct Cli {
     revs: Vec<String>,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum Backend {
-    /// Claude Code (`claude`)
-    Claude,
-    /// OpenCode (`opencode`), which also runs local models through Ollama
-    Opencode,
+/// The settings in effect: the command line over the configuration file.
+struct Settings {
+    backend: Backend,
+    program: String,
+    model: Option<String>,
+    env: std::collections::BTreeMap<String, String>,
+    refresh: bool,
+    bell: bool,
+    highlight: bool,
+    lsp: bool,
+    mouse: bool,
+    light: bool,
+}
+
+impl Settings {
+    fn new(cli: &Cli, config: Config) -> Self {
+        let backend = cli.assistant.or(config.assistant).unwrap_or(Backend::Claude);
+        let (program, default) = match backend {
+            Backend::Claude => (&cli.claude, "claude"),
+            Backend::Opencode => (&cli.opencode, "opencode"),
+        };
+        let agent = config.agent(backend);
+        // A flag turns a feature off; the file may set it either way.
+        let on = |off: bool, set: Option<bool>| !off && set.unwrap_or(true);
+        Self {
+            backend,
+            program: program.clone().or(agent.program.clone()).unwrap_or_else(|| default.into()),
+            model: cli.model.clone().or(agent.model.clone()),
+            env: agent.env.clone(),
+            refresh: on(cli.no_refresh, config.refresh),
+            bell: on(cli.no_bell, config.bell),
+            highlight: on(cli.no_highlight, config.highlight),
+            lsp: on(cli.no_lsp, config.lsp),
+            mouse: on(cli.no_mouse, config.mouse),
+            light: cli.light || config.light.unwrap_or(false),
+        }
+    }
+
+    fn assistant(self) -> Box<dyn Assistant> {
+        match self.backend {
+            Backend::Claude => Box::new(ClaudeCli { program: self.program, model: self.model, env: self.env }),
+            Backend::Opencode => {
+                let mut opencode = OpenCodeCli::new(self.program, self.model);
+                opencode.env = self.env;
+                Box::new(opencode)
+            }
+        }
+    }
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let settings = Settings::new(&cli, Config::load(cli.config.as_deref())?);
     let repo = git::Repo::open(cli.repo.as_deref().unwrap_or(".".as_ref()))?;
-    let assistant: Box<dyn Assistant> = match cli.assistant {
-        Backend::Claude => Box::new(ClaudeCli { program: cli.claude, model: cli.model }),
-        Backend::Opencode => Box::new(OpenCodeCli::new(cli.opencode, cli.model)),
-    };
-    let mut app = App::new(repo, cli.revs, assistant)?;
-    if cli.no_highlight {
+    let (refresh, bell, highlight, lsp, mouse, light) =
+        (settings.refresh, settings.bell, settings.highlight, settings.lsp, settings.mouse, settings.light);
+    let mut app = App::new(repo, cli.revs, settings.assistant())?;
+    if !highlight {
         app.highlighter = None;
     }
-    app.light = cli.light;
-    if !cli.no_lsp {
+    app.light = light;
+    if lsp {
         app.enable_lsp();
     }
 
     let mut terminal = ratatui::init();
-    app.mouse = !cli.no_mouse;
+    app.mouse = mouse;
     // Save the terminal's title (where it keeps a stack of them) to give it
     // back on exit; relu's own is set as it changes.
     print!("\x1b[22;0t");
-    let result = run(&mut terminal, &mut app, cli.no_refresh, cli.no_bell);
+    let result = run(&mut terminal, &mut app, !refresh, !bell);
     // Whatever was toggled with M, leave the mouse to the terminal.
     let _ = execute!(std::io::stdout(), DisableMouseCapture);
     print!("\x1b[23;0t");
@@ -167,4 +217,49 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, no_refresh: bool, no_bell:
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(args: &[&str], config: &str) -> Settings {
+        let cli = Cli::parse_from(std::iter::once("relu").chain(args.iter().copied()));
+        Settings::new(&cli, Config::parse(config).unwrap())
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_file() {
+        // Nothing anywhere.
+        let s = settings(&[], "");
+        assert_eq!((s.backend, s.program.as_str(), s.model), (Backend::Claude, "claude", None));
+        assert!(s.refresh && s.bell && s.highlight && s.lsp && s.mouse && !s.light);
+
+        let file = r#"
+assistant = "opencode"
+light = true
+mouse = false
+[opencode]
+model = "ollama/qwen3-coder"
+env = { OLLAMA_HOST = "box:11434" }
+[claude]
+model = "opus"
+program = "/opt/claude"
+"#;
+        // The file alone.
+        let s = settings(&[], file);
+        assert_eq!((s.backend, s.program.as_str()), (Backend::Opencode, "opencode"));
+        assert_eq!(s.model.as_deref(), Some("ollama/qwen3-coder"));
+        assert_eq!(s.env["OLLAMA_HOST"], "box:11434");
+        assert!(s.light && !s.mouse && s.bell);
+        // Another assistant: its own settings from the file.
+        let s = settings(&["--assistant", "claude"], file);
+        assert_eq!((s.backend, s.program.as_str()), (Backend::Claude, "/opt/claude"));
+        assert_eq!(s.model.as_deref(), Some("opus"));
+        assert!(s.env.is_empty());
+        // Options given win.
+        let s = settings(&["--model", "qwen3:8b", "--opencode", "/bin/oc", "--no-bell", "origin/main.."], file);
+        assert_eq!((s.program.as_str(), s.model.as_deref()), ("/bin/oc", Some("qwen3:8b")));
+        assert!(!s.bell);
+    }
 }

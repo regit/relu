@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
   that may also edit, for `f`. The README also tells how to point Claude Code
   itself at Ollama.
 - The pane, the help and the messages name the assistant in use.
+- A configuration file, `~/.config/relu/config.toml` (or `--config`), keeps
+  what would be repeated on every command line: the assistant, and for each
+  one its model, executable and environment (to run Claude Code on Ollama,
+  for instance), plus the display settings. The command line wins over it;
+  an unknown setting is an error.
 
 ## [0.20.1] - 2026-12-14
 

@@ -55,6 +55,36 @@ reviewed repository with read-only tools (file reading, search, `git show`,
 modify anything. Each commit has its own conversation: follow-up questions
 keep their context for as long as relu runs.
 
+The commit list shows where branches and tags are: `[branch]` (bold for the
+checked-out one), `<tag>` and `{remote/branch}`.
+When the branch on screen was forked from a mainline branch that moved on
+since (so `origin/main` itself is not in its history), the fork commit is
+marked `(base: origin/main)`: the commits above it are the ones to review.
+
+relu watches the repository: when commits arrive (for example from a Claude
+Code session working in the same tree) the list updates in place and the new
+commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.
+
+Work not committed yet heads the list, as in tig: *Unstaged changes* (what
+`git diff` shows) and *Staged changes* (`git diff --cached`), each when there
+are some and the list ends at HEAD. They are reviewed like commits, Claude
+included, and follow your edits as you make them. Untracked files are not
+shown, and `f` and `S` only work on commits.
+
+Code in the diff and in answers is coloured by syntax with the terminal's own
+16 colours, and answers are rendered as markdown. Added and removed lines get
+a background tint: pass `--light` on a light terminal, or `--no-highlight` to
+go back to plain green and red lines.
+
+On a wide terminal (about 240 columns or more), the Claude pane sits beside
+the diff instead of under it.
+
+The mouse works too: a click focuses a pane, picks a commit in the list or
+moves the cursor to a line of the diff, and the wheel scrolls the pane under
+the pointer. To select text for copying, press `M` to leave the mouse to the
+terminal (and `M` again to take it back), hold Shift while dragging (in most
+terminals), or start relu with `--no-mouse`.
+
 ### Local models
 
 To keep the code on your machine, run the model with [Ollama](https://ollama.com),
@@ -86,35 +116,34 @@ with a context window of 64k tokens or more
 The pane, the help and the messages then name the assistant in use.
 Small models answer, but read the code around a change less well.
 
-The commit list shows where branches and tags are: `[branch]` (bold for the
-checked-out one), `<tag>` and `{remote/branch}`.
-When the branch on screen was forked from a mainline branch that moved on
-since (so `origin/main` itself is not in its history), the fork commit is
-marked `(base: origin/main)`: the commits above it are the ones to review.
+### Configuration file
 
-relu watches the repository: when commits arrive (for example from a Claude
-Code session working in the same tree) the list updates in place and the new
-commits are flagged. Use `--no-refresh` or `--no-bell` to turn this off.
+Options used every time can be kept in `~/.config/relu/config.toml`
+(`$XDG_CONFIG_HOME/relu/config.toml`), or in a file given with `--config`.
+The command line wins over it. Each assistant has its own settings, so
+`--assistant` alone switches to the other one with its model:
 
-Work not committed yet heads the list, as in tig: *Unstaged changes* (what
-`git diff` shows) and *Staged changes* (`git diff --cached`), each when there
-are some and the list ends at HEAD. They are reviewed like commits, Claude
-included, and follow your edits as you make them. Untracked files are not
-shown, and `f` and `S` only work on commits.
+```toml
+assistant = "opencode"     # the default one: "claude" or "opencode"
+# Display, as the matching options (all on but light by default):
+# light = true
+# highlight = false
+# lsp = false
+# mouse = false
+# refresh = false
+# bell = false
 
-Code in the diff and in answers is coloured by syntax with the terminal's own
-16 colours, and answers are rendered as markdown. Added and removed lines get
-a background tint: pass `--light` on a light terminal, or `--no-highlight` to
-go back to plain green and red lines.
+[opencode]
+model = "ollama/qwen3-coder"
 
-On a wide terminal (about 240 columns or more), the Claude pane sits beside
-the diff instead of under it.
+[claude]
+model = "opus"
+# program = "/opt/claude/bin/claude"
+# Environment of its processes, e.g. to run Claude Code on Ollama:
+# env = { ANTHROPIC_BASE_URL = "http://localhost:11434", ANTHROPIC_AUTH_TOKEN = "ollama", ANTHROPIC_API_KEY = "" }
+```
 
-The mouse works too: a click focuses a pane, picks a commit in the list or
-moves the cursor to a line of the diff, and the wheel scrolls the pane under
-the pointer. To select text for copying, press `M` to leave the mouse to the
-terminal (and `M` again to take it back), hold Shift while dragging (in most
-terminals), or start relu with `--no-mouse`.
+An unknown setting is an error, so a typo does not go unnoticed.
 
 ## Keys
 
