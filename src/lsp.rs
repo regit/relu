@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Eric Leblond
 
 //! A minimal language server client: documentation and definition of a
-//! symbol, from clangd, rust-analyzer, pyright or gopls.
+//! symbol, from clangd, rust-analyzer, pyright, gopls or
+//! typescript-language-server.
 //!
 //! Each server runs behind a worker thread that owns the connection and
 //! answers queries one at a time, so the user interface never waits on it.
@@ -25,6 +26,7 @@ pub enum Server {
     RustAnalyzer,
     Pyright,
     Gopls,
+    TypeScript,
 }
 
 impl Server {
@@ -35,6 +37,7 @@ impl Server {
             "rs" => Some(Self::RustAnalyzer),
             "py" | "pyi" => Some(Self::Pyright),
             "go" => Some(Self::Gopls),
+            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => Some(Self::TypeScript),
             _ => None,
         }
     }
@@ -45,6 +48,7 @@ impl Server {
             Self::RustAnalyzer => "rust-analyzer",
             Self::Pyright => "pyright",
             Self::Gopls => "gopls",
+            Self::TypeScript => "typescript-language-server",
         }
     }
 
@@ -60,8 +64,18 @@ impl Server {
     fn arguments(self) -> &'static [&'static str] {
         match self {
             Self::Clangd => &["--background-index", "--log=error"],
-            Self::Pyright => &["--stdio"],
+            Self::Pyright | Self::TypeScript => &["--stdio"],
             Self::RustAnalyzer | Self::Gopls => &[],
+        }
+    }
+
+    /// Settings given to the server when it starts.
+    fn options(self) -> Value {
+        match self {
+            // While the project loads, a second server that sees one file at a
+            // time would answer, and take an import for the definition.
+            Self::TypeScript => json!({ "tsserver": { "useSyntaxServer": "never" } }),
+            _ => Value::Null,
         }
     }
 
@@ -70,6 +84,10 @@ impl Server {
             (Self::RustAnalyzer, _) => "rust",
             (Self::Pyright, _) => "python",
             (Self::Gopls, _) => "go",
+            (Self::TypeScript, Some("ts" | "mts" | "cts")) => "typescript",
+            (Self::TypeScript, Some("tsx")) => "typescriptreact",
+            (Self::TypeScript, Some("jsx")) => "javascriptreact",
+            (Self::TypeScript, _) => "javascript",
             (Self::Clangd, Some("c" | "h")) => "c",
             (Self::Clangd, _) => "cpp",
         }
@@ -282,6 +300,7 @@ impl Connection {
                 "processId": std::process::id(),
                 "rootUri": uri,
                 "workspaceFolders": [{ "uri": uri, "name": "repository" }],
+                "initializationOptions": server.options(),
                 "capabilities": {
                     "textDocument": {
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
@@ -843,6 +862,10 @@ pub(crate) mod tests {
         assert_eq!(Server::Pyright.arguments(), ["--stdio"]);
         assert_eq!((Server::Gopls.name(), Server::Gopls.program()), ("gopls", "gopls"));
         assert!(Server::Gopls.arguments().is_empty());
+        assert_eq!(Server::TypeScript.program(), "typescript-language-server");
+        assert_eq!(Server::TypeScript.arguments(), ["--stdio"]);
+        assert_eq!(Server::TypeScript.options()["tsserver"]["useSyntaxServer"], "never");
+        assert_eq!(Server::Clangd.options(), Value::Null);
         assert_eq!(hover_text(&json!({ "contents": 3 })), None);
     }
 
@@ -912,6 +935,19 @@ pub(crate) mod tests {
         assert_eq!(Server::for_path("README.md"), None);
         assert_eq!(Server::Pyright.language_id(Path::new("a.py")), "python");
         assert_eq!(Server::Gopls.language_id(Path::new("a.go")), "go");
+        for (file, language) in [
+            ("a.js", "javascript"),
+            ("a.mjs", "javascript"),
+            ("a.cjs", "javascript"),
+            ("a.jsx", "javascriptreact"),
+            ("a.ts", "typescript"),
+            ("a.mts", "typescript"),
+            ("a.cts", "typescript"),
+            ("a.tsx", "typescriptreact"),
+        ] {
+            assert_eq!(Server::for_path(file), Some(Server::TypeScript), "{file}");
+            assert_eq!(Server::TypeScript.language_id(Path::new(file)), language, "{file}");
+        }
         assert_eq!(Server::Clangd.language_id(Path::new("a.h")), "c");
         assert_eq!(Server::Clangd.language_id(Path::new("a.cc")), "cpp");
     }

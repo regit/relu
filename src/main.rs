@@ -74,7 +74,8 @@ struct Cli {
     #[arg(long)]
     no_highlight: bool,
 
-    /// Do not use language servers (clangd, rust-analyzer, pyright, gopls) for symbol lookup
+    /// Do not use language servers (clangd, rust-analyzer, pyright, gopls,
+    /// typescript-language-server) for symbol lookup
     #[arg(long)]
     no_lsp: bool,
 

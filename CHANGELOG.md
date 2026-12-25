@@ -8,7 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Symbol lookup asks pyright for Python files and gopls for Go files, when
+- Symbol lookup asks pyright for Python files, gopls for Go files and
+  typescript-language-server for JavaScript and TypeScript files, when
   they are installed.
 
 ## [0.21.0] - 2026-12-14
