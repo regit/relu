@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Symbol lookup asks pyright for Python files and gopls for Go files, when
+  they are installed.
+
 ## [0.21.0] - 2026-12-14
 
 ### Added

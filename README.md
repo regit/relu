@@ -213,7 +213,8 @@ Where the definition comes from:
 
 - A text search in the tree of the commit on screen answers at once. It
   needs no setup and recognises C, Rust and Python definitions.
-- If `clangd` (C, C++) or `rust-analyzer` (Rust) is installed, it is started
+- If `clangd` (C, C++), `rust-analyzer` (Rust), `pyright-langserver` (Python,
+  part of pyright) or `gopls` (Go, needs `go` too) is installed, it is started
   on first use and its answer replaces the text search: documentation with
   signature and types, and the exact definition. The first answer can take
   a while as the server loads the project; the peek shows what it is waiting

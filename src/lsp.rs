@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Eric Leblond
 
 //! A minimal language server client: documentation and definition of a
-//! symbol, from clangd or rust-analyzer.
+//! symbol, from clangd, rust-analyzer, pyright or gopls.
 //!
 //! Each server runs behind a worker thread that owns the connection and
 //! answers queries one at a time, so the user interface never waits on it.
@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 pub enum Server {
     Clangd,
     RustAnalyzer,
+    Pyright,
+    Gopls,
 }
 
 impl Server {
@@ -31,6 +33,8 @@ impl Server {
         match Path::new(path).extension()?.to_str()? {
             "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" => Some(Self::Clangd),
             "rs" => Some(Self::RustAnalyzer),
+            "py" | "pyi" => Some(Self::Pyright),
+            "go" => Some(Self::Gopls),
             _ => None,
         }
     }
@@ -39,19 +43,33 @@ impl Server {
         match self {
             Self::Clangd => "clangd",
             Self::RustAnalyzer => "rust-analyzer",
+            Self::Pyright => "pyright",
+            Self::Gopls => "gopls",
+        }
+    }
+
+    /// The executable to run. That of pyright is not named after it:
+    /// `pyright` is the command line checker.
+    fn program(self) -> &'static str {
+        match self {
+            Self::Pyright => "pyright-langserver",
+            _ => self.name(),
         }
     }
 
     fn arguments(self) -> &'static [&'static str] {
         match self {
             Self::Clangd => &["--background-index", "--log=error"],
-            Self::RustAnalyzer => &[],
+            Self::Pyright => &["--stdio"],
+            Self::RustAnalyzer | Self::Gopls => &[],
         }
     }
 
     fn language_id(self, path: &Path) -> &'static str {
         match (self, path.extension().and_then(|e| e.to_str())) {
             (Self::RustAnalyzer, _) => "rust",
+            (Self::Pyright, _) => "python",
+            (Self::Gopls, _) => "go",
             (Self::Clangd, Some("c" | "h")) => "c",
             (Self::Clangd, _) => "cpp",
         }
@@ -212,7 +230,7 @@ impl Drop for Connection {
 
 impl Connection {
     fn start(server: Server, root: &Path) -> Result<Self> {
-        Self::spawn(server, server.name(), root)
+        Self::spawn(server, server.program(), root)
     }
 
     fn spawn(server: Server, program: &str, root: &Path) -> Result<Self> {
@@ -373,10 +391,13 @@ impl Connection {
                 bail!("no position to find references from");
             };
             let uri = self.open(&doc.path, &doc.text)?;
+            // Without the declaration, pyright leaves out the use it is asked from
+            // instead. The caller drops the definitions it knows.
+            let with_declaration = self.server == Server::Pyright;
             let params = json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": doc.line, "character": doc.col },
-                "context": { "includeDeclaration": false },
+                "context": { "includeDeclaration": with_declaration },
             });
             let mut found = self.retrying(
                 progress,
@@ -523,11 +544,12 @@ fn locations_of(result: &Value, document: Option<&str>) -> Vec<Location> {
     }
 }
 
-/// The locations of the symbols named exactly `name` in a workspace symbol result.
+/// The locations of the symbols named exactly `name` in a workspace symbol
+/// result. Names may be qualified: `module::name`, or `package.name` by gopls.
 fn symbol_locations(result: &Value, name: &str) -> Vec<Location> {
     let matches = |symbol: &str| {
         let symbol = symbol.split('(').next().unwrap_or(symbol);
-        symbol == name || symbol.ends_with(&format!("::{name}"))
+        symbol == name || symbol.ends_with(&format!("::{name}")) || symbol.ends_with(&format!(".{name}"))
     };
     result
         .as_array()
@@ -655,6 +677,17 @@ pub(crate) mod tests {
         // References need a position.
         let error = c.look_up(&query(None, true), &|_| {}).err().unwrap();
         assert_eq!(error.to_string(), "no position to find references from");
+    }
+
+    #[test]
+    fn pyright_is_asked_for_the_declaration_along_with_the_uses() {
+        for (server, expected) in [(Server::Pyright, true), (Server::Gopls, false), (Server::Clangd, false)] {
+            let root = Path::new("/r");
+            let (connection, log) = fake(server, root, knowing);
+            connection.unwrap().look_up(&query(Some(document(root, "v1")), true), &|_| {}).unwrap();
+            let asked = sent(&log, "textDocument/references");
+            assert_eq!(asked[0]["params"]["context"]["includeDeclaration"], expected, "{}", server.name());
+        }
     }
 
     #[test]
@@ -806,6 +839,10 @@ pub(crate) mod tests {
         assert_eq!((Server::Clangd.name(), Server::RustAnalyzer.name()), ("clangd", "rust-analyzer"));
         assert!(Server::Clangd.arguments().contains(&"--background-index"));
         assert!(Server::RustAnalyzer.arguments().is_empty());
+        assert_eq!((Server::Pyright.name(), Server::Pyright.program()), ("pyright", "pyright-langserver"));
+        assert_eq!(Server::Pyright.arguments(), ["--stdio"]);
+        assert_eq!((Server::Gopls.name(), Server::Gopls.program()), ("gopls", "gopls"));
+        assert!(Server::Gopls.arguments().is_empty());
         assert_eq!(hover_text(&json!({ "contents": 3 })), None);
     }
 
@@ -856,10 +893,12 @@ pub(crate) mod tests {
             symbol("add_one_more", 1),
             symbol("add_one", 2),
             symbol("util::add_one", 3),
-            symbol("add_one()", 4)
+            symbol("add_one()", 4),
+            symbol("util.add_one", 5),
+            symbol("util.not_add_one", 6)
         ]);
         let lines: Vec<usize> = symbol_locations(&result, "add_one").iter().map(|l| l.line).collect();
-        assert_eq!(lines, [2, 3, 4]);
+        assert_eq!(lines, [2, 3, 4, 5]);
     }
 
     #[test]
@@ -867,7 +906,12 @@ pub(crate) mod tests {
         assert_eq!(Server::for_path("src/a.c"), Some(Server::Clangd));
         assert_eq!(Server::for_path("src/a.h"), Some(Server::Clangd));
         assert_eq!(Server::for_path("rust/src/lib.rs"), Some(Server::RustAnalyzer));
+        assert_eq!(Server::for_path("tools/a.py"), Some(Server::Pyright));
+        assert_eq!(Server::for_path("tools/a.pyi"), Some(Server::Pyright));
+        assert_eq!(Server::for_path("cmd/main.go"), Some(Server::Gopls));
         assert_eq!(Server::for_path("README.md"), None);
+        assert_eq!(Server::Pyright.language_id(Path::new("a.py")), "python");
+        assert_eq!(Server::Gopls.language_id(Path::new("a.go")), "go");
         assert_eq!(Server::Clangd.language_id(Path::new("a.h")), "c");
         assert_eq!(Server::Clangd.language_id(Path::new("a.cc")), "cpp");
     }
