@@ -10,7 +10,11 @@ All notable changes to this project are documented here. The format follows
 
 - `--layout diff-left` (`layout = "diff-left"` in the configuration file)
   puts the diff on the left at full height, and the commits, the message and
-  the assistant on the right. The default stays `diff-right`.
+  the assistant on the right.
+- `--layout stacked`: commits, message, diff and assistant one above the
+  other, at full width. The default, `auto`, uses it on tall terminals such
+  as a portrait screen, and `diff-right`, the layout used so far, on the
+  others.
 
 ## [0.22.0] - 2026-12-26
 

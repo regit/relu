@@ -83,6 +83,11 @@ With `--layout diff-left`, the diff takes the left side at full height, and
 the commits, the message and the Claude pane share the right one. On a wide
 terminal, Claude gets its own column between the two.
 
+On a tall terminal, such as a portrait screen (60 rows or more, and higher
+than wide), the panes are stacked instead, each at full width: commits,
+message, diff, then Claude. `--layout stacked` asks for this at any size, and
+`--layout diff-right` for the usual columns.
+
 The mouse works too: a click focuses a pane, picks a commit in the list or
 moves the cursor to a line of the diff, and the wheel scrolls the pane under
 the pointer. To select text for copying, press `M` to leave the mouse to the

@@ -37,11 +37,15 @@ pub enum Backend {
 #[derive(Clone, Copy, Debug, Default, PartialEq, clap::ValueEnum, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PaneLayout {
-    /// Commits and message on the left, diff and assistant on the right
+    /// Stacked on a tall (portrait) terminal, else diff-right
     #[default]
+    Auto,
+    /// Commits and message on the left, diff and assistant on the right
     DiffRight,
     /// Diff on the left at full height, everything else on the right
     DiffLeft,
+    /// Commits, message, diff and assistant one above the other, at full width
+    Stacked,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]

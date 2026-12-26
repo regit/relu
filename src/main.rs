@@ -62,7 +62,7 @@ struct Cli {
     #[arg(long, value_name = "PROGRAM")]
     opencode: Option<String>,
 
-    /// Where the panes go [default: diff-right]
+    /// Where the panes go [default: auto]
     #[arg(long, value_enum)]
     layout: Option<PaneLayout>,
 
@@ -243,7 +243,7 @@ mod tests {
         let s = settings(&[], "");
         assert_eq!((s.backend, s.program.as_str(), s.model), (Backend::Claude, "claude", None));
         assert!(s.refresh && s.bell && s.highlight && s.lsp && s.mouse && !s.light);
-        assert_eq!(s.layout, PaneLayout::DiffRight);
+        assert_eq!(s.layout, PaneLayout::Auto);
 
         let file = r#"
 assistant = "opencode"

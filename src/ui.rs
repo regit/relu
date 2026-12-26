@@ -42,17 +42,43 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 /// gets a column of its own beside the diff.
 const SIDE_BY_SIDE_FROM: u16 = 160;
 
+/// From this many rows a terminal higher than wide gets the stacked layout.
+const STACKED_FROM: u16 = 60;
+
+/// Whether `area` is a portrait screen, cells being about twice as high as wide.
+fn portrait(area: Rect) -> bool {
+    area.height >= STACKED_FROM && u32::from(area.height) * 2 > u32::from(area.width)
+}
+
+/// Every pane at full width, so that neither the titles in the commit list
+/// nor the lines of the message are cut or wrapped.
+fn stacked_areas(chat_visible: bool, main: Rect) -> Vec<(Focus, Rect)> {
+    let [commits, message, rest] =
+        Layout::vertical([Constraint::Percentage(12), Constraint::Percentage(20), Constraint::Min(1)]).areas(main);
+    let mut panes = vec![(Focus::Commits, commits), (Focus::Message, message)];
+    if chat_visible {
+        let [diff, chat] = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(rest);
+        panes.extend([(Focus::Diff, diff), (Focus::Chat, chat)]);
+    } else {
+        panes.push((Focus::Diff, rest));
+    }
+    panes
+}
+
 /// Where each visible pane goes in `main`.
 fn pane_areas(layout: PaneLayout, chat_visible: bool, main: Rect) -> Vec<(Focus, Rect)> {
+    if layout == PaneLayout::Stacked || (layout == PaneLayout::Auto && portrait(main)) {
+        return stacked_areas(chat_visible, main);
+    }
     // Wide enough for a 72-column commit message when the terminal allows it.
     let side = Constraint::Length((main.width * 2 / 5).min(76));
     let (side, rest) = match layout {
-        PaneLayout::DiffRight => {
-            let [side, rest] = Layout::horizontal([side, Constraint::Min(1)]).areas(main);
-            (side, rest)
-        }
         PaneLayout::DiffLeft => {
             let [rest, side] = Layout::horizontal([Constraint::Min(1), side]).areas(main);
+            (side, rest)
+        }
+        _ => {
+            let [side, rest] = Layout::horizontal([side, Constraint::Min(1)]).areas(main);
             (side, rest)
         }
     };
@@ -498,6 +524,30 @@ mod tests {
                     assert_eq!((claude.x, claude.right()), (diff.right(), commits.x), "between the two");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_portrait_screen_stacks_the_panes() {
+        let tall = Rect::new(0, 0, 151, 123);
+        for chat in [false, true] {
+            let panes = pane_areas(PaneLayout::Auto, chat, tall);
+            let mut order = vec![Focus::Commits, Focus::Message, Focus::Diff];
+            if chat {
+                order.push(Focus::Chat);
+            }
+            assert_eq!(panes.iter().map(|p| p.0).collect::<Vec<_>>(), order);
+            assert!(panes.iter().all(|p| p.1.width == 151), "{panes:?}");
+            assert!(panes.windows(2).all(|w| w[0].1.bottom() == w[1].1.y), "{panes:?}");
+            let largest = panes.iter().max_by_key(|p| p.1.height).unwrap();
+            assert_eq!(largest.0, Focus::Diff);
+            assert_eq!(panes.iter().map(|p| p.1.area()).sum::<u32>(), tall.area());
+        }
+        // A layout asked for is kept, and other shapes are laid out as before.
+        assert_ne!(pane_areas(PaneLayout::DiffRight, true, tall), pane_areas(PaneLayout::Auto, true, tall));
+        for (width, height) in [(80, 50), (120, 40), (200, 60), (260, 70)] {
+            let main = Rect::new(0, 0, width, height);
+            assert_eq!(pane_areas(PaneLayout::Auto, true, main), pane_areas(PaneLayout::DiffRight, true, main));
         }
     }
 
