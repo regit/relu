@@ -30,9 +30,13 @@
             pkgs.makeWrapper
           ];
           buildInputs = [
-            pkgs.libgit2
             pkgs.zlib
           ];
+          # The git2 crate needs libgit2 2.0 and nixpkgs has 1.9: let it build
+          # its bundled copy, which the setup hook of nixpkgs forbids.
+          preBuild = ''
+            export LIBGIT2_NO_VENDOR=0
+          '';
           # Tests create throw-away repositories and call git.
           nativeCheckInputs = [ pkgs.git ];
 

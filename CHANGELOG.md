@@ -4,13 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.22.0] - 2026-12-26
 
 ### Added
 
 - Symbol lookup asks pyright for Python files, gopls for Go files and
   typescript-language-server for JavaScript and TypeScript files, when
   they are installed.
+
+### Changed
+
+- git2 0.22, with libgit2 2.0. The function RUSTSEC-2026-0706 is about was
+  not used by relu. The Nix package now builds the libgit2 bundled with the
+  crate, as nixpkgs does not have 2.0 yet.
 
 ## [0.21.0] - 2026-12-14
 

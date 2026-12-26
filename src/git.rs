@@ -400,11 +400,8 @@ impl Repo {
     /// now, and its short name.
     fn mainline_forks(&self, tip: Oid) -> Vec<(Oid, Oid, String)> {
         let mut candidates = vec!["refs/heads/main".to_string(), "refs/heads/master".to_string()];
-        for remote in self
-            .repo
-            .remotes()
-            .iter()
-            .flat_map(|r| r.iter().flatten().flatten().map(str::to_string).collect::<Vec<_>>())
+        for remote in
+            self.repo.remotes().iter().flat_map(|r| r.iter().flatten().map(str::to_string).collect::<Vec<_>>())
         {
             for branch in ["HEAD", "main", "master"] {
                 candidates.push(format!("refs/remotes/{remote}/{branch}"));
