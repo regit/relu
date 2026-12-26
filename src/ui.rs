@@ -7,11 +7,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::app::{App, Focus};
 use crate::config::PaneLayout;
-use crate::git::{LineKind, RefKind, RefLabel};
+use crate::git::{FileDiff, LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
 use crate::markdown;
 use crate::session::Session;
@@ -27,7 +27,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.zoom {
         draw_pane(f, app, app.focus, main);
     } else {
-        for (pane, area) in pane_areas(app.layout, app.chat_visible, main) {
+        // What the message needs at full width, for the stacked layout.
+        let inner = Block::bordered().inner(main);
+        let message_rows = MessageContent::new(app, inner).rows() + 2;
+        for (pane, area) in pane_areas(app.layout, app.chat_visible, message_rows, main) {
             draw_pane(f, app, pane, area);
         }
     }
@@ -52,23 +55,26 @@ fn portrait(area: Rect) -> bool {
 
 /// Every pane at full width, so that neither the titles in the commit list
 /// nor the lines of the message are cut or wrapped.
-fn stacked_areas(chat_visible: bool, main: Rect) -> Vec<(Focus, Rect)> {
-    let [commits, message, rest] =
-        Layout::vertical([Constraint::Percentage(12), Constraint::Percentage(20), Constraint::Min(1)]).areas(main);
-    let mut panes = vec![(Focus::Commits, commits), (Focus::Message, message)];
+///
+/// The message gets the `message_rows` it needs, up to a quarter of the
+/// screen, and the diff what it leaves.
+fn stacked_areas(chat_visible: bool, message_rows: usize, main: Rect) -> Vec<(Focus, Rect)> {
+    let message = Constraint::Length(message_rows.min(main.height as usize / 4) as u16);
+    // Placed from the bottom, Claude does not move with the message.
+    let chat = Constraint::Percentage(if chat_visible { 27 } else { 0 });
+    let [commits, message, diff, chat] =
+        Layout::vertical([Constraint::Percentage(12), message, Constraint::Min(1), chat]).areas(main);
+    let mut panes = vec![(Focus::Commits, commits), (Focus::Message, message), (Focus::Diff, diff)];
     if chat_visible {
-        let [diff, chat] = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(rest);
-        panes.extend([(Focus::Diff, diff), (Focus::Chat, chat)]);
-    } else {
-        panes.push((Focus::Diff, rest));
+        panes.push((Focus::Chat, chat));
     }
     panes
 }
 
 /// Where each visible pane goes in `main`.
-fn pane_areas(layout: PaneLayout, chat_visible: bool, main: Rect) -> Vec<(Focus, Rect)> {
+fn pane_areas(layout: PaneLayout, chat_visible: bool, message_rows: usize, main: Rect) -> Vec<(Focus, Rect)> {
     if layout == PaneLayout::Stacked || (layout == PaneLayout::Auto && portrait(main)) {
-        return stacked_areas(chat_visible, main);
+        return stacked_areas(chat_visible, message_rows, main);
     }
     // Wide enough for a 72-column commit message when the terminal allows it.
     let side = Constraint::Length((main.width * 2 / 5).min(76));
@@ -208,46 +214,135 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// What the message pane shows, laid out for `inner`.
+struct MessageContent {
+    text: Vec<Line<'static>>,
+    text_area: Rect,
+    /// The changed files, when they have a column of their own.
+    files: Option<(Rect, Vec<Line<'static>>)>,
+}
+
+impl MessageContent {
+    fn new(app: &App, inner: Rect) -> Self {
+        let changed = &app.diff.files;
+        if inner.width < FILES_BESIDE_FROM || changed.is_empty() {
+            let mut text = message_text(app, inner.width as usize);
+            if app.detail.is_some() && !changed.is_empty() {
+                text.extend([Line::raw(""), files_summary(changed)]);
+                text.extend(file_lines(changed, inner.width as usize));
+            }
+            return Self { text, text_area: inner, files: None };
+        }
+        let files_width = Constraint::Length(inner.width * 2 / 5 - 3);
+        let [text_area, _, files_area] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(3), files_width]).areas(inner);
+        let files = file_lines(changed, files_area.width as usize);
+        Self { text: message_text(app, text_area.width as usize), text_area, files: Some((files_area, files)) }
+    }
+
+    fn rows(&self) -> usize {
+        self.text.len().max(self.files.as_ref().map_or(0, |f| f.1.len()))
+    }
+}
+
+/// The header and the message of the selected commit.
+fn message_text(app: &App, width: usize) -> Vec<Line<'static>> {
+    let Some(d) = &app.detail else {
+        return Vec::new();
+    };
+    let label = Style::new().fg(Color::DarkGray);
+    let mut lines = vec![
+        Line::from(vec![Span::styled("commit ", label), Span::styled(d.sha.clone(), Style::new().fg(Color::Cyan))]),
+        Line::from(vec![Span::styled("Author ", label), Span::raw(d.author.clone())]),
+        Line::from(vec![Span::styled("Date   ", label), Span::raw(d.date.clone())]),
+    ];
+    if let Some(labels) = app.labels.get(&app.commits[app.selected]) {
+        let mut spans = vec![Span::styled("Refs   ", label)];
+        spans.extend(label_spans(labels));
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::raw(""));
+    for (i, l) in wrap(d.message.trim_end(), width).into_iter().enumerate() {
+        let style = if i == 0 { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() };
+        lines.push(Line::styled(l, style));
+    }
+    lines
+}
+
 fn draw_message(f: &mut Frame, app: &mut App, area: Rect) {
     let block = block(" Message ", app.focus == Focus::Message);
     let inner = block.inner(area);
-    let width = inner.width as usize;
-    let mut lines: Vec<Line> = Vec::new();
-    if let Some(d) = &app.detail {
-        let label = Style::new().fg(Color::DarkGray);
-        lines.push(Line::from(vec![
-            Span::styled("commit ", label),
-            Span::styled(d.sha.clone(), Style::new().fg(Color::Cyan)),
-        ]));
-        lines.push(Line::from(vec![Span::styled("Author ", label), Span::raw(d.author.clone())]));
-        lines.push(Line::from(vec![Span::styled("Date   ", label), Span::raw(d.date.clone())]));
-        if let Some(labels) = app.labels.get(&app.commits[app.selected]) {
-            let mut spans = vec![Span::styled("Refs   ", label)];
-            spans.extend(label_spans(labels));
-            lines.push(Line::from(spans));
-        }
-        lines.push(Line::raw(""));
-        let mut first = true;
-        for l in wrap(&d.message, width) {
-            let style = if first { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() };
-            first = false;
-            lines.push(Line::styled(l, style));
-        }
-        lines.push(Line::raw(""));
-        for file in &app.diff.files {
-            lines.push(Line::from(vec![
-                Span::styled(format!("{} ", file.status), Style::new().fg(Color::Yellow)),
-                Span::raw(file.path.clone()),
-                Span::styled(format!(" +{}", file.added), Style::new().fg(Color::Green)),
-                Span::styled(format!(" -{}", file.deleted), Style::new().fg(Color::Red)),
-            ]));
-        }
-    }
+    let mut content = MessageContent::new(app, inner);
+    // Side by side, both columns scroll together.
     app.message_view.height = inner.height as usize;
-    app.message_view.total = lines.len();
+    app.message_view.total = content.rows();
     app.message_view.by(0);
-    let visible: Vec<Line> = lines.into_iter().skip(app.message_view.top).take(inner.height as usize).collect();
-    f.render_widget(Paragraph::new(visible).block(block), area);
+    let top = app.message_view.top;
+    f.render_widget(block, area);
+    let text = content.text.split_off(top.min(content.text.len()));
+    f.render_widget(Paragraph::new(text), content.text_area);
+    if let Some((files_area, mut files)) = content.files {
+        let rule = Rect { x: files_area.x - 2, width: 1, ..files_area };
+        f.render_widget(Block::new().borders(Borders::LEFT).border_style(Color::DarkGray), rule);
+        f.render_widget(Paragraph::new(files.split_off(top.min(files.len()))), files_area);
+        // The totals are the title of the column, in the border of the pane.
+        let mut title = files_summary(&app.diff.files);
+        title.spans.insert(0, Span::raw(" "));
+        title.spans.push(Span::raw(" "));
+        let width = (title.width() as u16).min(files_area.width);
+        f.render_widget(title, Rect { x: files_area.x - 1, y: area.y, width, height: 1 });
+    }
+}
+
+/// The totals over the changed files: `5 files +71 -8`.
+fn files_summary(files: &[FileDiff]) -> Line<'static> {
+    let added: usize = files.iter().map(|f| f.added).sum();
+    let deleted: usize = files.iter().map(|f| f.deleted).sum();
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    Line::from(vec![
+        Span::styled(format!("{} file{}", files.len(), if files.len() == 1 { "" } else { "s" }), bold),
+        Span::styled(format!(" +{added}"), bold.fg(Color::Green)),
+        Span::styled(format!(" -{deleted}"), bold.fg(Color::Red)),
+    ])
+}
+
+/// From this many columns the files of a commit go beside its message, which
+/// keeps room for lines of 76 columns.
+const FILES_BESIDE_FROM: u16 = 130;
+
+/// The changed files with their line counts, in aligned columns. A path too
+/// long for `width` loses its beginning rather than the file name and the
+/// counts.
+fn file_lines(files: &[FileDiff], width: usize) -> Vec<Line<'static>> {
+    let widest = |count: fn(&FileDiff) -> usize| files.iter().map(|f| count(f).to_string().len()).max().unwrap_or(0);
+    let (added_width, deleted_width) = (widest(|f| f.added) + 1, widest(|f| f.deleted) + 1);
+    // The status before the path, and a space before each count.
+    let room = width.saturating_sub(2 + 1 + added_width + 1 + deleted_width);
+    let path_width = files.iter().map(|f| f.path.width()).max().unwrap_or(0).min(room);
+    files
+        .iter()
+        .map(|file| {
+            let path = keep_end(&file.path, room);
+            // Not a format width, which counts characters and not columns.
+            let padding = " ".repeat(path_width.saturating_sub(path.width()));
+            let (added, deleted) = (format!("+{}", file.added), format!("-{}", file.deleted));
+            Line::from(vec![
+                Span::styled(format!("{} ", file.status), Style::new().fg(Color::Yellow)),
+                Span::raw(path + &padding),
+                Span::styled(format!(" {added:>added_width$}"), Style::new().fg(Color::Green)),
+                Span::styled(format!(" {deleted:>deleted_width$}"), Style::new().fg(Color::Red)),
+            ])
+        })
+        .collect()
+}
+
+/// The end of `s` that fits in `width` columns, after a `…` if it was cut.
+fn keep_end(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let start = s.char_indices().map(|(i, _)| i).find(|i| s[*i..].width() < width).unwrap_or(s.len());
+    format!("…{}", &s[start..])
 }
 
 /// Background colours, for dark or light terminals.
@@ -507,7 +602,7 @@ mod tests {
     fn diff_left_keeps_the_diff_at_full_height_on_the_left() {
         for (width, chat) in [(120, false), (120, true), (260, false), (260, true)] {
             let main = Rect::new(0, 0, width, 40);
-            let panes = pane_areas(PaneLayout::DiffLeft, chat, main);
+            let panes = pane_areas(PaneLayout::DiffLeft, chat, 20, main);
             let area = |pane| panes.iter().find(|p| p.0 == pane).map(|p| p.1);
             let diff = area(Focus::Diff).unwrap();
             assert_eq!((diff.x, diff.y, diff.height), (0, 0, 40), "{width} {chat}");
@@ -527,11 +622,74 @@ mod tests {
         }
     }
 
+    /// The rows of the screen, drawn with the stacked layout.
+    fn stacked_rows(width: u16) -> Vec<String> {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.layout = PaneLayout::Stacked;
+        let mut terminal = Terminal::new(TestBackend::new(width, 100)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let stat = file_lines(&app.diff.files, 50)[0].to_string();
+        let buffer = terminal.backend().buffer();
+        let row = |y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        let rows: Vec<String> = (0..100).map(row).collect();
+        assert!(rows.iter().any(|r| r.contains(&stat)), "{stat}: {rows:#?}");
+        rows.into_iter().map(|r| r.replace(&stat, "STAT")).collect()
+    }
+
+    #[test]
+    fn the_stacked_message_takes_the_rows_it_needs() {
+        let tall = Rect::new(0, 0, 151, 123);
+        let at = |rows, chat, pane| {
+            pane_areas(PaneLayout::Stacked, chat, rows, tall).into_iter().find(|p| p.0 == pane).unwrap().1
+        };
+        assert_eq!(at(10, false, Focus::Message).height, 10);
+        assert_eq!(at(500, false, Focus::Message).height, 30, "a long one scrolls");
+        assert_eq!(at(10, false, Focus::Diff).height, at(20, false, Focus::Diff).height + 10);
+        assert_eq!(at(10, true, Focus::Chat), at(20, true, Focus::Chat));
+        // On screen: no blank row between the last line and the border.
+        let rows = stacked_rows(151);
+        let title = rows.iter().position(|r| r.contains(" Message ")).unwrap();
+        assert!(rows[title].contains(" file"), "totals in the title: {}", rows[title]);
+        let end = rows.iter().position(|r| r.contains(" Diff")).unwrap() - 1;
+        let inside = rows[end - 1].replace(['│', ' '], "");
+        assert!(!inside.is_empty(), "{rows:#?}");
+    }
+
+    #[test]
+    fn files_go_beside_the_message_when_it_is_wide() {
+        let with_both = |rows: &[String]| rows.iter().any(|r| r.contains("commit ") && r.contains("│ STAT"));
+        assert!(with_both(&stacked_rows(151)));
+        assert!(!with_both(&stacked_rows(100)));
+    }
+
+    #[test]
+    fn file_counts_are_aligned() {
+        let (_dir, repo, _) = sample();
+        let app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        let file = |path: &str, added, deleted| {
+            let mut file = app.diff.files[0].clone();
+            (file.status, file.path, file.added, file.deleted) = ('M', path.into(), added, deleted);
+            file
+        };
+        let files = [file("README.md", 5, 0), file("src/ui.rs", 154, 14), file("src/a/long.rs", 12, 3)];
+        let lines = |width| file_lines(&files, width).iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        assert_eq!(lines(60), ["M README.md       +5  -0", "M src/ui.rs     +154 -14", "M src/a/long.rs  +12  -3"]);
+        assert_eq!(lines(20), ["M README.md   +5  -0", "M src/ui.rs +154 -14", "M …/long.rs  +12  -3"]);
+    }
+
+    #[test]
+    fn long_paths_keep_their_end() {
+        assert_eq!(keep_end("src/ui.rs", 9), "src/ui.rs");
+        assert_eq!(keep_end("src/ui.rs", 6), "…ui.rs");
+        assert_eq!(keep_end("src/ui.rs", 0), "…");
+    }
+
     #[test]
     fn a_portrait_screen_stacks_the_panes() {
         let tall = Rect::new(0, 0, 151, 123);
         for chat in [false, true] {
-            let panes = pane_areas(PaneLayout::Auto, chat, tall);
+            let panes = pane_areas(PaneLayout::Auto, chat, 20, tall);
             let mut order = vec![Focus::Commits, Focus::Message, Focus::Diff];
             if chat {
                 order.push(Focus::Chat);
@@ -544,10 +702,10 @@ mod tests {
             assert_eq!(panes.iter().map(|p| p.1.area()).sum::<u32>(), tall.area());
         }
         // A layout asked for is kept, and other shapes are laid out as before.
-        assert_ne!(pane_areas(PaneLayout::DiffRight, true, tall), pane_areas(PaneLayout::Auto, true, tall));
+        assert_ne!(pane_areas(PaneLayout::DiffRight, true, 20, tall), pane_areas(PaneLayout::Auto, true, 20, tall));
         for (width, height) in [(80, 50), (120, 40), (200, 60), (260, 70)] {
             let main = Rect::new(0, 0, width, height);
-            assert_eq!(pane_areas(PaneLayout::Auto, true, main), pane_areas(PaneLayout::DiffRight, true, main));
+            assert_eq!(pane_areas(PaneLayout::Auto, true, 20, main), pane_areas(PaneLayout::DiffRight, true, 20, main));
         }
     }
 

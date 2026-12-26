@@ -86,7 +86,11 @@ terminal, Claude gets its own column between the two.
 On a tall terminal, such as a portrait screen (60 rows or more, and higher
 than wide), the panes are stacked instead, each at full width: commits,
 message, diff, then Claude. `--layout stacked` asks for this at any size, and
-`--layout diff-right` for the usual columns.
+`--layout diff-right` for the usual columns. The message takes the rows it
+needs, up to a quarter of the screen, and leaves the others to the diff.
+
+When the message pane is wide enough (about 130 columns), the changed files
+and their line counts are shown beside the message instead of after it.
 
 The mouse works too: a click focuses a pane, picks a commit in the list or
 moves the cursor to a line of the diff, and the wheel scrolls the pane under

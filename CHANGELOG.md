@@ -15,6 +15,11 @@ All notable changes to this project are documented here. The format follows
   other, at full width. The default, `auto`, uses it on tall terminals such
   as a portrait screen, and `diff-right`, the layout used so far, on the
   others.
+- The changed files are listed beside the commit message, instead of after
+  it, when its pane is wide enough. A path too long for the pane loses its
+  beginning rather than its end and the line counts.
+- The list of changed files is headed by its totals (`5 files +71 -8`), and
+  its line counts are aligned.
 
 ## [0.22.0] - 2026-12-26
 
