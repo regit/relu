@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, Follow};
 use crate::config::PaneLayout;
 use crate::git::{FileDiff, LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
@@ -471,19 +471,25 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// The conversation as display lines, wrapped to `width`.
-fn chat_lines(session: Option<&Session>, width: usize, highlighter: Option<&Highlighter>) -> Vec<Line<'static>> {
+/// The conversation, and the line where its last question starts.
+fn chat_lines(
+    session: Option<&Session>,
+    width: usize,
+    highlighter: Option<&Highlighter>,
+) -> (Vec<Line<'static>>, usize) {
     let dim = Style::new().fg(Color::DarkGray);
     let Some(session) = session.filter(|s| !s.turns.is_empty()) else {
-        return wrap(
-            "No conversation about this commit yet. Press e to have it explained, or a to ask a question.",
-            width,
-        )
-        .into_iter()
-        .map(|l| Line::styled(l, dim))
-        .collect();
+        let lines =
+            wrap("No conversation about this commit yet. Press e to have it explained, or a to ask a question.", width)
+                .into_iter()
+                .map(|l| Line::styled(l, dim))
+                .collect();
+        return (lines, 0);
     };
     let mut lines = Vec::new();
+    let mut question_at = 0;
     for turn in &session.turns {
+        question_at = lines.len();
         let question = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
         for (i, l) in wrap(&turn.question, width.saturating_sub(2)).into_iter().enumerate() {
             let prefix = if i == 0 { "> " } else { "  " };
@@ -502,7 +508,7 @@ fn chat_lines(session: Option<&Session>, width: usize, highlighter: Option<&High
         lines.push(Line::raw(""));
     }
     lines.pop();
-    lines
+    (lines, question_at)
 }
 
 fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
@@ -517,16 +523,25 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     // conversation or the pane width changed.
     let key = (app.current_oid(), width, app.session().map_or(0, |s| s.revision));
     if app.chat_cache.as_ref().is_none_or(|(k, _)| *k != key) {
-        let lines = chat_lines(app.session(), width, app.highlighter.as_ref());
+        let (lines, question_at) = chat_lines(app.session(), width, app.highlighter.as_ref());
         app.chat_cache = Some((key, lines));
+        app.chat_question = question_at;
     }
     let lines = &app.chat_cache.as_ref().unwrap().1;
     app.chat_view.height = height;
     app.chat_view.total = lines.len();
-    if app.chat_follow {
-        app.chat_view.top = app.chat_view.max_top();
+    match app.chat_follow {
+        Follow::Question => app.chat_view.top = app.chat_view.max_top().min(app.chat_question),
+        Follow::End => app.chat_view.top = app.chat_view.max_top(),
+        Follow::Off => {}
     }
     app.chat_view.by(0);
+    let below = app.chat_view.max_top() - app.chat_view.top;
+    let block = match below {
+        0 => block,
+        1 => block.title_bottom(" 1 more line "),
+        n => block.title_bottom(format!(" {n} more lines ")),
+    };
     let visible: Vec<Line> = lines.iter().skip(app.chat_view.top).take(height).cloned().collect();
     f.render_widget(Paragraph::new(visible).block(block), area);
 }

@@ -21,6 +21,12 @@ All notable changes to this project are documented here. The format follows
 - The list of changed files is headed by its totals (`5 files +71 -8`), and
   its line counts are aligned.
 
+### Changed
+
+- A long answer is shown from its question on, instead of scrolling to its
+  end as it comes in. The border of the pane tells how many lines are below;
+  going to the end (`G`) follows the answer from there.
+
 ## [0.22.0] - 2026-12-26
 
 ### Added

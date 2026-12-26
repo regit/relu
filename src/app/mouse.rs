@@ -85,8 +85,7 @@ impl App {
             }
             Focus::Message => self.message_view.by(delta),
             Focus::Chat => {
-                self.chat_view.by(delta);
-                self.chat_follow = self.chat_view.top >= self.chat_view.max_top();
+                self.scroll_chat(delta);
             }
         }
     }
@@ -103,6 +102,54 @@ mod tests {
 
     fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
         MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }
+    }
+
+    #[test]
+    fn a_long_answer_is_shown_from_its_question() {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.chat_visible = true;
+        app.zoom = true;
+        app.focus = Focus::Chat;
+        let oid = app.current_oid();
+        let mut terminal = Terminal::new(TestBackend::new(80, 13)).unwrap();
+        // The rows inside the pane, which has 10.
+        let mut rows = |app: &mut App| {
+            terminal.draw(|f| ui::draw(f, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| (1..79).map(|x| buffer[(x, y)].symbol()).collect::<String>().trim_end().to_string();
+            (1..12).map(row).collect::<Vec<_>>()
+        };
+        let list = |from: usize, to: usize| (from..to).map(|i| format!("- item {i}\n")).collect::<String>();
+        let say = |app: &mut App, text: String| {
+            app.sessions.entry(oid).or_default().apply(crate::assistant::Event::Text(text));
+        };
+        app.sessions.entry(oid).or_default().start_turn("first".into());
+        say(&mut app, list(0, 30));
+        app.sessions.entry(oid).or_default().start_turn("second".into());
+
+        // Short, the answer leaves the end of the previous one in view.
+        let shown = rows(&mut app);
+        assert!(shown[0].contains("item") && shown.iter().any(|r| r == "> second"), "{shown:#?}");
+        // Longer than the pane, it scrolls no further than the question.
+        say(&mut app, list(0, 30));
+        let shown = rows(&mut app);
+        assert_eq!(shown[0], "> second");
+        assert!(shown[10].contains("more line"), "{shown:#?}");
+        say(&mut app, list(30, 40));
+        assert_eq!(rows(&mut app)[0], "> second");
+
+        // From the end, new text is followed.
+        app.scroll_chat(1000);
+        say(&mut app, list(40, 50));
+        let shown = rows(&mut app);
+        assert!(shown.iter().any(|r| r.contains("item 49")), "{shown:#?}");
+        assert!(!shown[10].contains("more line"), "{shown:#?}");
+        // From elsewhere, nothing moves.
+        app.scroll_chat(-5);
+        let shown = rows(&mut app);
+        say(&mut app, list(50, 60));
+        assert_eq!(rows(&mut app)[..10], shown[..10]);
     }
 
     #[test]

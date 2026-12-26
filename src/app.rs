@@ -32,6 +32,18 @@ pub enum Focus {
     Chat,
 }
 
+/// What the chat pane keeps in view while an answer comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    /// The newest text, but never past the last question: a long answer is
+    /// read from its beginning.
+    Question,
+    /// The newest text: the user went to the end.
+    End,
+    /// Nothing: the user scrolled somewhere.
+    Off,
+}
+
 /// Scroll state of a pane showing pre-wrapped lines. `height` and `total`
 /// are written back by the UI on each draw.
 #[derive(Default)]
@@ -134,8 +146,9 @@ pub struct App {
     running: Option<(Oid, Running)>,
     pub chat_visible: bool,
     pub chat_view: Scroll,
-    /// Keep the chat scrolled to the newest text.
-    pub chat_follow: bool,
+    pub chat_follow: Follow,
+    /// The line of the chat where the last question starts, as drawn.
+    pub chat_question: usize,
     pub input: Option<Input>,
     /// The conversation as drawn last time, for the same commit, width and
     /// session revision.
@@ -210,7 +223,8 @@ impl App {
             running: None,
             chat_visible: false,
             chat_view: Scroll::default(),
-            chat_follow: true,
+            chat_follow: Follow::Question,
+            chat_question: 0,
             input: None,
             chat_cache: None,
             highlighter: Some(Highlighter::new()),
@@ -295,7 +309,7 @@ impl App {
         self.hunk_styles.clear();
         self.message_view.top = 0;
         self.chat_view.top = 0;
-        self.chat_follow = true;
+        self.chat_follow = Follow::Question;
     }
 
     // ----- following a repository that is being committed to -----
@@ -581,7 +595,7 @@ impl App {
                 };
                 self.running = Some((oid, running));
                 self.chat_visible = true;
-                self.chat_follow = true;
+                self.chat_follow = Follow::Question;
             }
             Err(e) => self.status = format!("{e:#}"),
         }
@@ -857,14 +871,20 @@ impl App {
         self.focus = order[(at + step).rem_euclid(order.len() as isize) as usize];
     }
 
+    /// Scroll the chat; going down to its end follows it from there.
+    fn scroll_chat(&mut self, delta: isize) {
+        self.chat_view.by(delta);
+        let at_end = delta > 0 && self.chat_view.top >= self.chat_view.max_top();
+        self.chat_follow = if at_end { Follow::End } else { Follow::Off };
+    }
+
     fn scroll_focused(&mut self, delta: isize) {
         match self.focus {
             Focus::Commits => self.select_by(delta),
             Focus::Message => self.message_view.by(delta),
             Focus::Diff => self.set_cursor(self.cursor.saturating_add_signed(delta)),
             Focus::Chat => {
-                self.chat_view.by(delta);
-                self.chat_follow = self.chat_view.top >= self.chat_view.max_top();
+                self.scroll_chat(delta);
             }
         }
     }
