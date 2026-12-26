@@ -180,6 +180,7 @@ Press `?` at any time for the keys available in the current context.
 | `v` | start / stop selecting lines in the diff |
 | `a` | ask a question: about the selected lines, else about the lines still highlighted from the last question (`Esc` clears them), else about the commit |
 | `f` | have Claude change the code: the same lines as `a`, in a new commit right after the one on screen |
+| `r` | write a review comment, about the same lines as `a`, and copy it for the session working on the code; in the Claude pane, have Claude write the review |
 | `S` `S` | squash the commit on screen into the one before it |
 | `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
 | `c` | show / hide the Claude pane (it otherwise shows on the commits with a conversation) |
@@ -197,6 +198,23 @@ the cursor, `Ctrl-←`/`Ctrl-→` (or `Alt-b`/`Alt-f`) by word, `Home`/`End` (or
 `Ctrl-a`/`Ctrl-e`) to the ends. `Backspace` and `Delete` (or `Ctrl-d`) delete a
 character, `Ctrl-w` or `Alt-Backspace` the word before the cursor, `Ctrl-u` and
 `Ctrl-k` everything before or after it. `Enter` sends, `Esc` gives up.
+
+### Commenting for another session
+
+When the code comes from a Claude Code session (or any other agent) open in
+the same repository, `r` hands it your review comments. Type the comment, and
+relu copies a prompt to the clipboard with the commit, the file and lines, the
+part of the diff and your text: paste it in that session, which knows why the
+code is the way it is. Claude in relu is not involved.
+
+In the Claude pane there is nothing to type: `r` has Claude write its review
+of the commit, with what came out of your conversation, and relu copies it
+when it is done. It shows in the pane like any answer, to be read before it is
+pasted. Nothing is copied when it has nothing to raise.
+
+Either way, relu's Claude does not see the other session, so its view of the
+code stays independent. As with `y`, the terminal must support OSC 52, and
+each copy replaces the one before on the clipboard.
 
 ### Changing the code
 

@@ -3,7 +3,7 @@
 
 //! Builds what is sent to the assistant.
 
-use crate::git::{CommitDetail, CommitDiff, LineKind};
+use crate::git::{CommitDetail, CommitDiff, LineKind, Pending};
 
 /// Above this size the diff is not inlined; Claude reads it with `git show`.
 const MAX_INLINE_DIFF: usize = 100_000;
@@ -86,18 +86,76 @@ pub fn build(detail: &CommitDetail, diff: &CommitDiff, scope: Scope, question: &
             detail.short,
             describe_lines(diff, start, end)
         ));
-        // Give the hunk header for context when the selection starts inside a hunk.
-        let line = &diff.lines[start];
-        if let Some(h) = line.hunk.filter(|_| line.kind != LineKind::HunkHeader) {
-            let header = diff.files[line.file].hunks[h].start;
-            p.push_str(&diff.range_text(header, header + 1));
-        }
-        p.push_str(&diff.range_text(start, end + 1));
+        p.push_str(&excerpt(diff, start, end));
         p.push_str("```\n\n");
     }
     p.push_str(question);
     p.push('\n');
     p
+}
+
+/// Lines `start..=end` of the diff, after the header of their hunk for
+/// context when they start inside one.
+fn excerpt(diff: &CommitDiff, start: usize, end: usize) -> String {
+    let mut p = String::new();
+    let line = &diff.lines[start];
+    if let Some(h) = line.hunk.filter(|_| line.kind != LineKind::HunkHeader) {
+        let header = diff.files[line.file].hunks[h].start;
+        p.push_str(&diff.range_text(header, header + 1));
+    }
+    p.push_str(&diff.range_text(start, end + 1));
+    p
+}
+
+/// Asks for a review to hand to the session that works on the code.
+pub const REVIEW: &str = "Write your review of this commit for the coding agent that works on this \
+code, to be pasted in its session. It has not seen our conversation: include what we found so far that \
+still holds, and what else you find. Keep only what calls for a change or an answer, the most important \
+first. For each point give the file and line, what is wrong and why, and what you expect; say so when you \
+are unsure. Do not explain what the commit does, and write nothing before or after the points. If there is \
+nothing to raise, answer only: No comments.";
+
+/// Whether the answer to `REVIEW` raises nothing.
+pub fn nothing_raised(review: &str) -> bool {
+    review.trim().trim_matches(['.', '*']).eq_ignore_ascii_case("no comments")
+}
+
+/// The review of `what` (see `subject`), for a session that knows nothing of relu.
+pub fn review(what: &str, review: &str) -> String {
+    format!("Review of {what}. Check each point against the code before acting on it.\n\n{review}\n")
+}
+
+/// The commit or the changes under review, as a session outside relu can find them.
+pub fn subject(detail: &CommitDetail, pending: Option<Pending>) -> String {
+    match pending {
+        Some(Pending::Unstaged) => "the unstaged changes (`git diff`)".into(),
+        Some(Pending::Staged) => "the staged changes (`git diff --cached`)".into(),
+        None => format!("commit {} ({})", detail.short, detail.message.lines().next().unwrap_or_default()),
+    }
+}
+
+/// A review comment to hand to a session that knows nothing of relu, but
+/// works in the same repository: it says what the comment is about.
+pub fn comment(
+    detail: &CommitDetail,
+    diff: &CommitDiff,
+    pending: Option<Pending>,
+    scope: Scope,
+    comment: &str,
+) -> String {
+    let what = subject(detail, pending);
+    match scope {
+        Scope::Commit => format!("Review comment on {what}:\n\n{comment}\n"),
+        Scope::Lines(start, end) => {
+            // Later commits may have moved the lines.
+            let numbering = if pending.is_none() { ", line numbers as of that commit" } else { "" };
+            format!(
+                "Review comment on {what}, at {}{numbering}:\n\n```diff\n{}```\n\n{comment}\n",
+                describe_lines(diff, start, end),
+                excerpt(diff, start, end)
+            )
+        }
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +180,30 @@ mod tests {
         let (_dir, repo, oid) = sample();
         let (detail, diff) = (repo.detail(oid).unwrap(), repo.diff(oid).unwrap());
         assert_eq!(build(&detail, &diff, Scope::Commit, "Why?", false), "Why?\n");
+    }
+
+    #[test]
+    fn a_comment_says_what_it_is_about() {
+        let (_dir, repo, oid) = sample();
+        let (detail, diff) = (repo.detail(oid).unwrap(), repo.diff(oid).unwrap());
+        let short = &detail.short;
+        assert_eq!(
+            comment(&detail, &diff, None, Scope::Commit, "Split it."),
+            format!("Review comment on commit {short} (second: change b):\n\nSplit it.\n")
+        );
+        let h = diff.files[0].hunks[0].start;
+        let lines = Scope::Lines(h + 2, h + 3);
+        assert_eq!(
+            comment(&detail, &diff, None, lines, "Why long?"),
+            format!(
+                "Review comment on commit {short} (second: change b), at a.c:2, line numbers as of that commit:\n\n\
+                 ```diff\n@@ -1,3 +1,4 @@\n-int b;\n+long b;\n```\n\nWhy long?\n"
+            )
+        );
+        // The identifier relu gives to uncommitted changes means nothing outside.
+        let p = comment(&detail, &diff, Some(Pending::Unstaged), lines, "Why long?");
+        assert!(p.starts_with("Review comment on the unstaged changes (`git diff`), at a.c:2:\n"), "{p}");
+        assert!(!p.contains(short.as_str()));
     }
 
     #[test]

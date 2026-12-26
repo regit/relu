@@ -10,6 +10,9 @@ pub struct Turn {
     /// The question as shown in the chat pane.
     pub question: String,
     pub answer: String,
+    /// Where in `answer` the text after the last tool use starts: before it
+    /// is what the assistant said while working.
+    pub final_at: usize,
     /// What the assistant is doing right now (tool in use), while not done.
     pub activity: Option<String>,
     pub error: Option<String>,
@@ -23,6 +26,17 @@ pub struct Session {
     pub turns: Vec<Turn>,
     /// Bumped on every change, so a rendering of the session can be cached.
     pub revision: u64,
+}
+
+impl Turn {
+    /// The answer without what the assistant said while working, unless
+    /// there is nothing else.
+    pub fn final_answer(&self) -> &str {
+        match self.answer[self.final_at..].trim() {
+            "" => self.answer.trim(),
+            text => text,
+        }
+    }
 }
 
 impl Session {
@@ -63,7 +77,10 @@ impl Session {
                     }
                 }
             }
-            Event::Tool(what) => turn.activity = Some(what),
+            Event::Tool(what) => {
+                turn.activity = Some(what);
+                turn.final_at = turn.answer.len();
+            }
             Event::Done { error } => {
                 turn.done = true;
                 turn.activity = None;
@@ -93,6 +110,7 @@ mod tests {
         s.apply(Event::Done { error: None });
         let t = &s.turns[0];
         assert_eq!(t.answer, "Let me look.\n\nIt is fine.");
+        assert_eq!(t.final_answer(), "It is fine.");
         assert!(t.done && t.activity.is_none() && t.error.is_none());
         assert_eq!(s.id.as_deref(), Some("id1"));
     }

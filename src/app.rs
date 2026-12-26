@@ -63,12 +63,22 @@ impl Scroll {
     }
 }
 
+/// What becomes of the text typed in the bottom line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// A question for the assistant.
+    Ask,
+    /// A change for the assistant to make.
+    Fix,
+    /// A review comment, copied for a session outside relu.
+    Comment,
+}
+
 /// A question being typed in the bottom line.
 pub struct Input {
     pub scope: Scope,
     pub line: line::LineEdit,
-    /// A change for Claude to make rather than a question.
-    pub fix: bool,
+    pub purpose: Purpose,
 }
 
 /// The cursor or scroll movement a key stands for, in lines, for a pane
@@ -144,6 +154,8 @@ pub struct App {
     sessions: HashMap<Oid, Session>,
     /// The request in flight and the commit it is about.
     running: Option<(Oid, Running)>,
+    /// The request in flight writes a review of this, to be copied when done.
+    review_of: Option<String>,
     pub chat_visible: bool,
     /// Hidden with `c`: stays so whatever the commit, until shown again.
     chat_hidden: bool,
@@ -223,6 +235,7 @@ impl App {
             assistant,
             sessions: HashMap::new(),
             running: None,
+            review_of: None,
             chat_visible: false,
             chat_hidden: false,
             chat_view: Scroll::default(),
@@ -643,7 +656,11 @@ impl App {
             events.drain(..).for_each(|e| session.apply(e));
         }
         if let Some(error) = finished {
+            let oid = *oid;
             self.running = None;
+            if let Some(what) = self.review_of.take() {
+                self.review_done(oid, &what, error.is_some());
+            }
             self.fix_step_done(error);
         }
         true
@@ -668,6 +685,44 @@ impl App {
         }
     }
 
+    /// Have the assistant write its review of the commit, out of the
+    /// conversation about it, for the session that works on the code.
+    fn ask_review(&mut self) {
+        let Some(detail) = &self.detail else { return };
+        let what = prompt::subject(detail, self.pending_of(self.current_oid()));
+        let (busy, asked) = (self.running.is_some(), self.asked);
+        self.ask(Scope::Commit, "Review for the session working on the code".into(), prompt::REVIEW);
+        if !busy && self.running.is_some() {
+            self.review_of = Some(what);
+            // The lines being discussed stay so.
+            self.asked = asked;
+            self.status = "writing a review: it is copied to the clipboard when done".into();
+        }
+    }
+
+    /// The review of `what` asked for commit `oid` is written: copy it.
+    fn review_done(&mut self, oid: Oid, what: &str, failed: bool) {
+        let turn = self.sessions.get(&oid).and_then(|s| s.turns.last());
+        let text = turn.map(|t| t.final_answer()).unwrap_or_default();
+        if failed || text.is_empty() {
+            self.status = "no review written, nothing copied".into();
+        } else if prompt::nothing_raised(text) {
+            self.status = "the review raises nothing, nothing copied".into();
+        } else {
+            self.clipboard = Some(prompt::review(what, text));
+            self.status = "review copied to the clipboard: paste it in the session working on the code".into();
+        }
+    }
+
+    /// Put a review comment on the clipboard, with what it is about, to be
+    /// pasted in the session that works on the code.
+    fn copy_comment(&mut self, scope: Scope, comment: &str) {
+        let Some(detail) = &self.detail else { return };
+        let pending = self.pending_of(self.current_oid());
+        self.clipboard = Some(prompt::comment(detail, &self.diff, pending, scope, comment));
+        self.status = "comment copied to the clipboard: paste it in the session working on the code".into();
+    }
+
     /// Give the mouse to the terminal, for selecting text, or take it back.
     fn toggle_mouse(&mut self) {
         self.mouse = !self.mouse;
@@ -683,6 +738,7 @@ impl App {
             return;
         };
         running.cancel();
+        self.review_of = None;
         if let Some(session) = self.sessions.get_mut(&oid) {
             session.apply(Event::Done { error: Some("cancelled".into()) });
             // A conversation cancelled during its first answer may not exist
@@ -698,14 +754,14 @@ impl App {
     /// Open the question line: about the selected lines if there are any,
     /// else about the lines still highlighted from the last question, so
     /// that follow-ups stay on them, else about the whole commit.
-    fn open_input(&mut self, fix: bool) {
-        if fix && self.pending_of(self.current_oid()).is_some() {
+    fn open_input(&mut self, purpose: Purpose) {
+        if purpose == Purpose::Fix && self.pending_of(self.current_oid()).is_some() {
             self.status = "f changes a commit: commit these changes first".into();
             return;
         }
         let lines = self.selection().or(self.asked);
         let scope = lines.map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
-        self.input = Some(Input { scope, line: line::LineEdit::default(), fix });
+        self.input = Some(Input { scope, line: line::LineEdit::default(), purpose });
     }
 
     /// What the question being typed is about, for the input prompt.
@@ -725,10 +781,18 @@ impl App {
         if question.is_empty() {
             return;
         }
-        if input.fix {
-            self.start_fix(input.scope, question);
-            self.anchor = None;
-            return;
+        match input.purpose {
+            Purpose::Ask => {}
+            Purpose::Fix => {
+                self.start_fix(input.scope, question);
+                self.anchor = None;
+                return;
+            }
+            Purpose::Comment => {
+                self.copy_comment(input.scope, question);
+                self.anchor = None;
+                return;
+            }
         }
         let label = match input.scope {
             Scope::Commit => question.to_string(),
@@ -860,8 +924,10 @@ impl App {
             }
             KeyCode::Char('e') => self.explain(),
             KeyCode::Char('E') => self.explain_commit(),
-            KeyCode::Char('a') => self.open_input(false),
-            KeyCode::Char('f') => self.open_input(true),
+            KeyCode::Char('a') => self.open_input(Purpose::Ask),
+            KeyCode::Char('f') => self.open_input(Purpose::Fix),
+            KeyCode::Char('r') if self.focus == Focus::Chat => self.ask_review(),
+            KeyCode::Char('r') => self.open_input(Purpose::Comment),
             KeyCode::Esc => self.on_escape(),
             _ => return false,
         }
@@ -985,10 +1051,11 @@ impl App {
                 self.assistant.name()
             );
         }
-        let common = "a ask  f fix  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys";
+        let r = if self.focus == Focus::Chat { "r review to copy" } else { "r comment" };
+        let common = format!("a ask  f fix  {r}  c chat  Tab pane  J/K commit  z zoom  q back/quit  ? keys");
         match self.focus {
             Focus::Diff if self.anchor.is_some() => {
-                "j/k extend selection  e explain it  a ask about it  Esc drop selection".into()
+                "j/k extend selection  e explain it  a ask about it  r comment on it  Esc drop selection".into()
             }
             Focus::Diff => format!(
                 "e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"
@@ -1218,6 +1285,78 @@ pub(crate) mod tests {
         git.set_head_detached(second).unwrap();
         app.reload();
         assert!(app.title().contains(&format!("[detached at {}]", &second.to_string()[..7])), "{}", app.title());
+    }
+
+    #[test]
+    fn r_copies_a_comment_on_the_selected_lines_and_asks_nothing() {
+        let (_dir, repo, _) = sample();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut app = App::new(repo, Vec::new(), Box::new(Recorder(asked.clone()))).unwrap();
+        let press = |app: &mut App, code| app.on_key(KeyEvent::from(code));
+        let comment = |app: &mut App, text: &str| {
+            press(app, KeyCode::Char('r'));
+            text.chars().for_each(|c| press(app, KeyCode::Char(c)));
+            press(app, KeyCode::Enter);
+            app.take_clipboard()
+        };
+        app.focus = Focus::Diff;
+        app.cursor = app.diff.files[0].hunks[0].start + 2;
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('j'));
+        let copied = comment(&mut app, "use int").unwrap();
+        assert!(copied.contains("-int b;\n+long b;\n```\n\nuse int\n"), "{copied}");
+        assert!(app.status.starts_with("comment copied"));
+        assert_eq!(app.selection(), None);
+        // Without a selection, about the commit.
+        let copied = comment(&mut app, "split it").unwrap();
+        assert!(!copied.contains("```") && copied.ends_with(":\n\nsplit it\n"), "{copied}");
+        assert_eq!(comment(&mut app, " "), None);
+        assert!(asked.borrow().is_empty() && !app.chat_visible);
+    }
+
+    /// Gives the same answer to everything.
+    struct Answering(Vec<Event>);
+
+    impl Assistant for Answering {
+        fn ask(&self, _: Request) -> Result<Running> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.0.iter().for_each(|e| tx.send(e.clone()).unwrap());
+            Ok(Running::new(rx, || {}))
+        }
+    }
+
+    #[test]
+    fn r_in_the_chat_has_the_review_written_and_copied() {
+        let done = |error: Option<&str>| Event::Done { error: error.map(str::to_string) };
+        let review = |events: Vec<Event>, cancel: bool| {
+            let (_dir, repo, _) = sample();
+            let mut app = App::new(repo, Vec::new(), Box::new(Answering(events))).unwrap();
+            let short = app.detail.as_ref().unwrap().short.clone();
+            app.focus = Focus::Chat;
+            app.on_key(KeyEvent::from(KeyCode::Char('r')));
+            assert!(app.input.is_none() && app.busy());
+            if cancel {
+                app.on_key(KeyEvent::from(KeyCode::Esc));
+            }
+            // Whatever commit is on screen when it comes.
+            app.on_key(KeyEvent::from(KeyCode::Char('J')));
+            app.poll_assistant();
+            assert!(!app.busy() && app.review_of.is_none());
+            (app.take_clipboard().map(|c| c.replace(&short, "SHORT")), app.status.clone())
+        };
+        let text = |t: &str| Event::Text(t.into());
+        let working = [text("Let me look."), Event::Tool("Read a.c".into()), Event::Break];
+
+        let (copied, status) = review([&working[..], &[text("a.c:2: use int."), done(None)]].concat(), false);
+        let copied = copied.unwrap();
+        assert!(copied.starts_with("Review of commit SHORT (second: change b). "), "{copied}");
+        assert!(copied.ends_with("\n\na.c:2: use int.\n") && !copied.contains("Let me look"), "{copied}");
+        assert!(status.starts_with("review copied"));
+
+        let (copied, status) = review(vec![text("No comments."), done(None)], false);
+        assert_eq!((copied, status.as_str()), (None, "the review raises nothing, nothing copied"));
+        assert_eq!(review(vec![text("a.c:2: u"), done(Some("overloaded"))], false).0, None);
+        assert_eq!(review(vec![text("a.c:2: use int."), done(None)], true).0, None, "cancelled");
     }
 
     #[test]

@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   beginning rather than its end and the line counts.
 - The list of changed files is headed by its totals (`5 files +71 -8`), and
   its line counts are aligned.
+- `r` writes a review comment on the selected lines or the commit, and copies
+  it with what it is about, to paste in the session working on the code. In
+  the assistant's pane, the assistant writes the review.
 
 ### Changed
 

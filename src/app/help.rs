@@ -171,6 +171,14 @@ impl App {
         }
         claude.push(("a", format!("ask a question about {question}")));
         claude.push(("f", format!("have Claude change {question}, in a new commit after this one")));
+        claude.push((
+            "r",
+            if self.focus == Focus::Chat {
+                "have Claude write its review, copied to paste in another session".into()
+            } else {
+                format!("comment on {question}, copied to paste in another session")
+            },
+        ));
         claude.push(("c", if self.chat_visible { "hide the Claude pane" } else { "show the Claude pane" }.into()));
         if self.running.is_some() {
             claude.push(("", "Claude is answering: a new question must wait or Esc".into()));

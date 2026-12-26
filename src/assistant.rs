@@ -23,7 +23,7 @@ use std::thread;
 
 use serde_json::Value;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Identifier to pass as `Request::resume` for follow-up questions.
     Session(String),

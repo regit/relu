@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, Focus, Follow};
+use crate::app::{App, Focus, Follow, Purpose};
 use crate::config::PaneLayout;
 use crate::git::{FileDiff, LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
@@ -548,7 +548,11 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(input) = &app.input {
-        let verb = if input.fix { "change" } else { "ask about" };
+        let verb = match input.purpose {
+            Purpose::Ask => "ask about",
+            Purpose::Fix => "change",
+            Purpose::Comment => "comment on",
+        };
         let prompt = format!("{verb} {}> ", app.scope_label(input.scope));
         // Keep the cursor in view when the question is longer than the line.
         let room = (area.width as usize).saturating_sub(prompt.width() + 1).max(1);
