@@ -3,6 +3,8 @@
 
 //! The conversation attached to one commit.
 
+use git2::Oid;
+
 use crate::assistant::Event;
 
 #[derive(Debug, Default)]
@@ -24,6 +26,9 @@ pub struct Session {
     /// Assistant-side identifier used to continue the conversation.
     pub id: Option<String>,
     pub turns: Vec<Turn>,
+    /// The commit the assistant was last shown. The conversation may since
+    /// have moved to another one: changes edited further, a squash.
+    pub shown: Option<Oid>,
     /// Bumped on every change, so a rendering of the session can be cached.
     pub revision: u64,
 }
@@ -83,6 +88,10 @@ impl Session {
             }
             Event::Done { error } => {
                 turn.done = true;
+                if error.is_some() {
+                    // The question may not have reached the conversation.
+                    self.shown = None;
+                }
                 turn.activity = None;
                 turn.error = error;
             }

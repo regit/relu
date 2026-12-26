@@ -64,15 +64,32 @@ pub fn describe_lines(diff: &CommitDiff, start: usize, end: usize) -> String {
     }
 }
 
-/// The prompt for one question. `first` says whether this opens the
-/// conversation about the commit, in which case the commit is introduced.
-pub fn build(detail: &CommitDetail, diff: &CommitDiff, scope: Scope, question: &str, first: bool) -> String {
+/// What the assistant knows of the commit when a question is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// Nothing: this opens the conversation.
+    Nothing,
+    /// An earlier version of it: the changes were edited or the commit
+    /// rewritten since.
+    Outdated,
+    Current,
+}
+
+/// The prompt for one question. The commit is introduced unless the
+/// assistant knows it as it is.
+pub fn build(detail: &CommitDetail, diff: &CommitDiff, scope: Scope, question: &str, known: Known) -> String {
     let mut p = String::new();
-    if first {
-        p.push_str(&format!(
-            "We are reviewing commit {} of this repository.\n\nAuthor: {}\nDate: {}\n\n{}\n\n",
-            detail.sha, detail.author, detail.date, detail.message
-        ));
+    if known != Known::Current {
+        p.push_str(&match known {
+            Known::Outdated => format!(
+                "The code under review changed since your last answer: it is now commit {} of this repository, \
+                 which replaces what we discussed. What was said before may no longer hold: check it against \
+                 this version.",
+                detail.sha
+            ),
+            _ => format!("We are reviewing commit {} of this repository.", detail.sha),
+        });
+        p.push_str(&format!("\n\nAuthor: {}\nDate: {}\n\n{}\n\n", detail.author, detail.date, detail.message));
         let patch = diff.patch_text();
         if scope == Scope::Commit && patch.len() <= MAX_INLINE_DIFF {
             p.push_str(&format!("Diff of the commit:\n\n```diff\n{patch}```\n\n"));
@@ -167,7 +184,7 @@ mod tests {
     fn first_commit_question_introduces_commit_and_diff() {
         let (_dir, repo, oid) = sample();
         let (detail, diff) = (repo.detail(oid).unwrap(), repo.diff(oid).unwrap());
-        let p = build(&detail, &diff, Scope::Commit, "Explain.", true);
+        let p = build(&detail, &diff, Scope::Commit, "Explain.", Known::Nothing);
         assert!(p.starts_with(&format!("We are reviewing commit {}", detail.sha)));
         assert!(p.contains("second: change b\n\nBody text."));
         assert!(p.contains("```diff\ndiff --git a/a.c b/a.c\n"));
@@ -179,7 +196,11 @@ mod tests {
     fn follow_up_is_just_the_question() {
         let (_dir, repo, oid) = sample();
         let (detail, diff) = (repo.detail(oid).unwrap(), repo.diff(oid).unwrap());
-        assert_eq!(build(&detail, &diff, Scope::Commit, "Why?", false), "Why?\n");
+        assert_eq!(build(&detail, &diff, Scope::Commit, "Why?", Known::Current), "Why?\n");
+        // Unless what it follows up on is not what is reviewed any more.
+        let p = build(&detail, &diff, Scope::Commit, "Why?", Known::Outdated);
+        assert!(p.starts_with("The code under review changed") && p.contains(&detail.sha), "{p}");
+        assert!(p.contains("+long b;\n") && p.ends_with("Why?\n"), "{p}");
     }
 
     #[test]
@@ -212,7 +233,7 @@ mod tests {
         let (detail, diff) = (repo.detail(oid).unwrap(), repo.diff(oid).unwrap());
         let h = diff.files[0].hunks[0].start;
         // "-int b;" and "+long b;"
-        let p = build(&detail, &diff, Scope::Lines(h + 2, h + 3), "Why long?", true);
+        let p = build(&detail, &diff, Scope::Lines(h + 2, h + 3), "Why long?", Known::Nothing);
         assert!(p.contains(&format!("Run `git show {}`", detail.short)));
         assert!(!p.contains("diff --git"));
         assert!(p.contains("(a.c:2):\n\n```diff\n@@ -1,3 +1,4 @@\n-int b;\n+long b;\n```\n\nWhy long?\n"));

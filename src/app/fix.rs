@@ -13,7 +13,7 @@ use git2::Oid;
 use super::{App, Follow};
 use crate::assistant::Request;
 use crate::git::{Picked, Worktree};
-use crate::prompt::{self, Scope};
+use crate::prompt::{self, Known, Scope};
 
 /// A change to the code being made, from the request to the moved branch.
 pub struct FixJob {
@@ -68,7 +68,7 @@ impl App {
             Scope::Commit => format!("Fix: {request}"),
             scope => format!("[{}] Fix: {request}", self.scope_label(scope)),
         };
-        let prompt = prompt::build(detail, &self.diff, scope, request, true);
+        let prompt = prompt::build(detail, &self.diff, scope, request, Known::Nothing);
         let job = FixJob {
             base,
             head,
@@ -191,6 +191,11 @@ impl App {
         if !keep {
             return self.drop_fix("fix dropped");
         }
+        // The next conflict may need the assistant.
+        if self.running.is_some() {
+            self.status = format!("{} is still answering: press y again when it is done", self.assistant.name());
+            return;
+        }
         let job = self.fix.as_mut().unwrap();
         job.replayed.push((commit, resolved));
         job.stage = Stage::Editing;
@@ -309,11 +314,19 @@ mod tests {
     struct Scripted {
         edits: RefCell<VecDeque<Edit>>,
         prompts: Rc<RefCell<Vec<String>>>,
+        /// What it says to a question, which edits nothing.
+        answer: RefCell<Option<Vec<Event>>>,
     }
 
     impl Assistant for Scripted {
         fn ask(&self, request: Request) -> anyhow::Result<Running> {
-            assert!(request.edit && request.resume.is_none());
+            if !request.edit {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let events = self.answer.borrow_mut().take().expect("a question was not expected");
+                events.into_iter().for_each(|e| tx.send(e).unwrap());
+                return Ok(Running::new(rx, || {}));
+            }
+            assert!(request.resume.is_none());
             if let Some(edit) = self.edits.borrow_mut().pop_front() {
                 edit(&request.cwd);
             }
@@ -335,7 +348,14 @@ mod tests {
     fn app(edits: Vec<Edit>) -> (tempfile::TempDir, App, Vec<Oid>, Rc<RefCell<Vec<String>>>) {
         let (dir, repo, ids) = branch();
         let prompts = Rc::new(RefCell::new(Vec::new()));
-        let claude = Scripted { edits: RefCell::new(edits.into()), prompts: prompts.clone() };
+        let claude = Scripted {
+            edits: RefCell::new(edits.into()),
+            prompts: prompts.clone(),
+            answer: RefCell::new(Some(vec![
+                Event::Text("f.txt:2: why?".into()),
+                Event::Done { error: Some("overloaded".into()) },
+            ])),
+        };
         let mut app = App::new(repo, Vec::new(), Box::new(claude)).unwrap();
         app.select(2);
         assert_eq!(app.current_oid(), ids[0]);
@@ -412,6 +432,44 @@ mod tests {
         assert!(app.fix.is_none());
         assert_eq!(app.commits.len(), 4);
         assert_eq!(head_text(&app), "a\n1\n2\nBee\n3\n4\nC\n");
+    }
+
+    #[test]
+    fn a_question_during_a_confirmation_is_no_step_of_the_fix() {
+        let (_dir, mut app, _, _) = app(vec![write("a\n1\n2\nbee\n3\n4\nc\n"), write("a\n1\n2\nBee\n3\n4\nc\n")]);
+        request(&mut app, "say bee");
+        app.poll_assistant();
+        assert!(app.awaiting_confirmation());
+        app.focus = super::super::Focus::Chat;
+        let key = |app: &mut App, c| app.on_key(KeyEvent::from(KeyCode::Char(c)));
+        key(&mut app, 'r');
+        assert!(app.busy());
+        // The fix does not go on over the request in flight.
+        key(&mut app, 'y');
+        assert!(app.awaiting_confirmation() && app.busy());
+        assert!(app.status.contains("press y again"), "{}", app.status);
+        // Failed, it does not take the fix down.
+        app.poll_assistant();
+        assert!(app.awaiting_confirmation() && !app.busy());
+        assert_eq!(app.take_clipboard(), None);
+        key(&mut app, 'y');
+        assert!(app.fix.is_none() && app.status.starts_with("fix committed after"), "{}", app.status);
+        assert_eq!(app.take_clipboard(), None);
+    }
+
+    #[test]
+    fn a_fix_does_not_land_under_what_is_being_typed() {
+        let (_dir, mut app, ids, _) = app(vec![write("A\n1\n2\nb\n3\n4\nc\n")]);
+        let key = |app: &mut App, code| app.on_key(KeyEvent::from(code));
+        key(&mut app, KeyCode::Char('f'));
+        key(&mut app, KeyCode::Char('x'));
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char('r'));
+        app.poll_assistant();
+        assert!(app.fix.is_some() && app.current_oid() == ids[0]);
+        key(&mut app, KeyCode::Esc);
+        app.poll_assistant();
+        assert!(app.fix.is_none() && app.status.starts_with("fix committed after"), "{}", app.status);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::assistant::{Assistant, Event, Request, Running};
 use crate::config::PaneLayout;
 use crate::git::{CommitDetail, CommitDiff, CommitInfo, Pending, RefLabel, Repo, Toward};
 use crate::highlight::{Highlighter, Styled};
-use crate::prompt::{self, Scope};
+use crate::prompt::{self, Known, Scope};
 use crate::session::Session;
 
 pub mod fix;
@@ -345,7 +345,9 @@ impl App {
     /// Look for new commits, at most every `REFRESH_EVERY`. Returns true if
     /// the list changed.
     pub fn refresh(&mut self) -> bool {
-        if self.last_refresh.elapsed() < REFRESH_EVERY {
+        // What is being typed is about lines of the diff on screen: it is
+        // not to change under it.
+        if self.input.is_some() || self.last_refresh.elapsed() < REFRESH_EVERY {
             return false;
         }
         self.reload()
@@ -405,7 +407,9 @@ impl App {
             (None, Some(idx)) => {
                 self.selected = idx;
                 let (cursor, top, x) = (self.cursor, self.diff_view.top, self.diff_x);
+                let (chat_top, chat_follow) = (self.chat_view.top, self.chat_follow);
                 self.load_selected();
+                (self.chat_view.top, self.chat_follow) = (chat_top, chat_follow);
                 self.cursor = cursor.min(self.diff.lines.len().saturating_sub(1));
                 (self.diff_view.top, self.diff_x) = (top, x);
             }
@@ -611,8 +615,13 @@ impl App {
         };
         let oid = self.commits[self.selected];
         let session = self.sessions.entry(oid).or_default();
+        let known = match (&session.id, session.shown) {
+            (None, _) => Known::Nothing,
+            (Some(_), shown) if shown != Some(oid) => Known::Outdated,
+            _ => Known::Current,
+        };
         let request = Request {
-            prompt: prompt::build(detail, &self.diff, scope, question, session.id.is_none()),
+            prompt: prompt::build(detail, &self.diff, scope, question, known),
             system: prompt::SYSTEM.into(),
             resume: session.id.clone(),
             cwd: self.repo.workdir().to_path_buf(),
@@ -621,6 +630,7 @@ impl App {
         match self.assistant.ask(request) {
             Ok(running) => {
                 session.start_turn(label);
+                session.shown = Some(oid);
                 self.asked = match scope {
                     Scope::Lines(start, end) => Some((start, end)),
                     Scope::Commit => None,
@@ -639,6 +649,12 @@ impl App {
         let Some((oid, running)) = &self.running else {
             return false;
         };
+        // A fix that lands changes what is on screen: not while something is
+        // being typed about it. Its events wait.
+        let fixing = self.fix.is_some() && !self.awaiting_confirmation();
+        if fixing && self.input.is_some() {
+            return false;
+        }
         let mut events: Vec<Event> = running.events.try_iter().collect();
         if events.is_empty() {
             return false;
@@ -649,7 +665,7 @@ impl App {
         });
         // Claude works on a fix in a conversation of its own: the one about
         // the commit is not to be replaced by it.
-        if self.fix.is_some() {
+        if fixing {
             events.retain(|e| !matches!(e, Event::Session(_)));
         }
         if let Some(session) = self.sessions.get_mut(oid) {
@@ -661,7 +677,10 @@ impl App {
             if let Some(what) = self.review_of.take() {
                 self.review_done(oid, &what, error.is_some());
             }
-            self.fix_step_done(error);
+            // A question asked while a resolution awaits is no step of the fix.
+            if fixing {
+                self.fix_step_done(error);
+            }
         }
         true
     }
@@ -1312,6 +1331,54 @@ pub(crate) mod tests {
         assert!(!copied.contains("```") && copied.ends_with(":\n\nsplit it\n"), "{copied}");
         assert_eq!(comment(&mut app, " "), None);
         assert!(asked.borrow().is_empty() && !app.chat_visible);
+    }
+
+    #[test]
+    fn changes_edited_under_a_review_are_followed_with_care() {
+        let (dir, _repo, _) = sample();
+        let write = |text: &str| std::fs::write(dir.path().join("b.txt"), text).unwrap();
+        let long: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        write(&long);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let repo = Repo::open(dir.path()).unwrap();
+        let mut app = App::new(repo, Vec::new(), Box::new(Recorder(asked.clone()))).unwrap();
+        let press = |app: &mut App, code| app.on_key(KeyEvent::from(code));
+        let refresh = |app: &mut App| {
+            app.last_refresh = Instant::now() - REFRESH_EVERY;
+            app.refresh()
+        };
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+
+        // A comment on the last lines, which go away as it is typed.
+        app.focus = Focus::Diff;
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('r'));
+        write("short\n");
+        assert!(!refresh(&mut app));
+        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.take_clipboard().unwrap().contains("+line 49\n"));
+        assert!(refresh(&mut app), "caught up after it");
+        assert!(app.diff.lines.len() < 20);
+
+        // The assistant is shown the changes again only when they changed.
+        app.sessions.entry(app.current_oid()).or_default().id = Some("s".into());
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Char('E'));
+            app.poll_assistant();
+        }
+        // The place in the chat is kept when they do.
+        (app.chat_view.top, app.chat_follow) = (7, Follow::Off);
+        write("other\n");
+        assert!(refresh(&mut app));
+        assert_eq!((app.chat_view.top, app.chat_follow), (7, Follow::Off));
+        press(&mut app, KeyCode::Char('E'));
+        app.poll_assistant();
+        let asked = asked.borrow();
+        assert_eq!(asked[1], format!("{EXPLAIN_COMMIT}\n"));
+        assert!(asked[2].starts_with("The code under review changed") && asked[2].contains("+other\n"), "{}", asked[2]);
     }
 
     /// Gives the same answer to everything.

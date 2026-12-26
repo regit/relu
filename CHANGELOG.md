@@ -33,6 +33,15 @@ All notable changes to this project are documented here. The format follows
   room to the diff, and opens again on those with one. Hidden with `c`, it
   stays so until `c` or the next question.
 
+### Fixed
+
+- The list and the diff are not refreshed while a question or a comment is
+  typed: it could end up about other lines, or crash relu.
+- The assistant is shown the changes again when they were edited, or the
+  commit squashed, since its last answer.
+- A question asked while the resolution of a conflict awaits confirmation no
+  longer drops the fix if it fails, nor is lost when the fix goes on.
+
 ## [0.22.0] - 2026-12-26
 
 ### Added
