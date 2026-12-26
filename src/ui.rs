@@ -27,10 +27,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.zoom {
         draw_pane(f, app, app.focus, main);
     } else {
-        // What the message needs at full width, for the stacked layout.
-        let inner = Block::bordered().inner(main);
-        let message_rows = MessageContent::new(app, inner).rows() + 2;
-        for (pane, area) in pane_areas(app.layout, app.chat_visible, message_rows, main) {
+        let message_rows = || MessageContent::new(app, Block::bordered().inner(main)).rows() + 2;
+        let areas = pane_areas(app.layout, app.chat_visible, message_rows, main);
+        for (pane, area) in areas {
             draw_pane(f, app, pane, area);
         }
     }
@@ -71,10 +70,16 @@ fn stacked_areas(chat_visible: bool, message_rows: usize, main: Rect) -> Vec<(Fo
     panes
 }
 
-/// Where each visible pane goes in `main`.
-fn pane_areas(layout: PaneLayout, chat_visible: bool, message_rows: usize, main: Rect) -> Vec<(Focus, Rect)> {
+/// Where each visible pane goes in `main`. `message_rows` tells how many rows
+/// the message pane needs at full width; only the stacked layout asks.
+fn pane_areas(
+    layout: PaneLayout,
+    chat_visible: bool,
+    message_rows: impl FnOnce() -> usize,
+    main: Rect,
+) -> Vec<(Focus, Rect)> {
     if layout == PaneLayout::Stacked || (layout == PaneLayout::Auto && portrait(main)) {
-        return stacked_areas(chat_visible, message_rows, main);
+        return stacked_areas(chat_visible, message_rows(), main);
     }
     // Wide enough for a 72-column commit message when the terminal allows it.
     let side = Constraint::Length((main.width * 2 / 5).min(76));
@@ -621,7 +626,7 @@ mod tests {
     fn diff_left_keeps_the_diff_at_full_height_on_the_left() {
         for (width, chat) in [(120, false), (120, true), (260, false), (260, true)] {
             let main = Rect::new(0, 0, width, 40);
-            let panes = pane_areas(PaneLayout::DiffLeft, chat, 20, main);
+            let panes = pane_areas(PaneLayout::DiffLeft, chat, || unreachable!("columns"), main);
             let area = |pane| panes.iter().find(|p| p.0 == pane).map(|p| p.1);
             let diff = area(Focus::Diff).unwrap();
             assert_eq!((diff.x, diff.y, diff.height), (0, 0, 40), "{width} {chat}");
@@ -660,7 +665,7 @@ mod tests {
     fn the_stacked_message_takes_the_rows_it_needs() {
         let tall = Rect::new(0, 0, 151, 123);
         let at = |rows, chat, pane| {
-            pane_areas(PaneLayout::Stacked, chat, rows, tall).into_iter().find(|p| p.0 == pane).unwrap().1
+            pane_areas(PaneLayout::Stacked, chat, || rows, tall).into_iter().find(|p| p.0 == pane).unwrap().1
         };
         assert_eq!(at(10, false, Focus::Message).height, 10);
         assert_eq!(at(500, false, Focus::Message).height, 30, "a long one scrolls");
@@ -708,7 +713,7 @@ mod tests {
     fn a_portrait_screen_stacks_the_panes() {
         let tall = Rect::new(0, 0, 151, 123);
         for chat in [false, true] {
-            let panes = pane_areas(PaneLayout::Auto, chat, 20, tall);
+            let panes = pane_areas(PaneLayout::Auto, chat, || 20, tall);
             let mut order = vec![Focus::Commits, Focus::Message, Focus::Diff];
             if chat {
                 order.push(Focus::Chat);
@@ -721,10 +726,16 @@ mod tests {
             assert_eq!(panes.iter().map(|p| p.1.area()).sum::<u32>(), tall.area());
         }
         // A layout asked for is kept, and other shapes are laid out as before.
-        assert_ne!(pane_areas(PaneLayout::DiffRight, true, 20, tall), pane_areas(PaneLayout::Auto, true, 20, tall));
+        assert_ne!(
+            pane_areas(PaneLayout::DiffRight, true, || 20, tall),
+            pane_areas(PaneLayout::Auto, true, || 20, tall)
+        );
         for (width, height) in [(80, 50), (120, 40), (200, 60), (260, 70)] {
             let main = Rect::new(0, 0, width, height);
-            assert_eq!(pane_areas(PaneLayout::Auto, true, 20, main), pane_areas(PaneLayout::DiffRight, true, 20, main));
+            assert_eq!(
+                pane_areas(PaneLayout::Auto, true, || unreachable!("columns"), main),
+                pane_areas(PaneLayout::DiffRight, true, || unreachable!("columns"), main)
+            );
         }
     }
 
