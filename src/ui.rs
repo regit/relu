@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::app::{App, Focus};
+use crate::config::PaneLayout;
 use crate::git::{LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
 use crate::markdown;
@@ -26,13 +27,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.zoom {
         draw_pane(f, app, app.focus, main);
     } else {
-        // Wide enough for a 72-column commit message when the terminal allows it.
-        let left_width = (main.width * 2 / 5).min(76);
-        let [left, right] = Layout::horizontal([Constraint::Length(left_width), Constraint::Min(1)]).areas(main);
-        let [commits, message] = Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(left);
-        draw_pane(f, app, Focus::Commits, commits);
-        draw_pane(f, app, Focus::Message, message);
-        draw_right(f, app, right);
+        for (pane, area) in pane_areas(app.layout, app.chat_visible, main) {
+            draw_pane(f, app, pane, area);
+        }
     }
     lookup::draw(f, app, main);
     if app.help_open {
@@ -41,18 +38,41 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_bottom(f, app, bottom);
 }
 
-/// Below this many columns for the diff and Claude panes together, Claude
-/// goes under the diff; from it on, beside it.
+/// From this many columns for the diff and Claude panes together, Claude
+/// gets a column of its own beside the diff.
 const SIDE_BY_SIDE_FROM: u16 = 160;
 
-fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
-    if !app.chat_visible {
-        return draw_pane(f, app, Focus::Diff, area);
+/// Where each visible pane goes in `main`.
+fn pane_areas(layout: PaneLayout, chat_visible: bool, main: Rect) -> Vec<(Focus, Rect)> {
+    // Wide enough for a 72-column commit message when the terminal allows it.
+    let side = Constraint::Length((main.width * 2 / 5).min(76));
+    let (side, rest) = match layout {
+        PaneLayout::DiffRight => {
+            let [side, rest] = Layout::horizontal([side, Constraint::Min(1)]).areas(main);
+            (side, rest)
+        }
+        PaneLayout::DiffLeft => {
+            let [rest, side] = Layout::horizontal([Constraint::Min(1), side]).areas(main);
+            (side, rest)
+        }
+    };
+    if chat_visible && layout == PaneLayout::DiffLeft && rest.width < SIDE_BY_SIDE_FROM {
+        // Three panes in one column: most of it for the answers.
+        let commits = Constraint::Length((side.height / 4).min(10));
+        let [commits, message, chat] =
+            Layout::vertical([commits, Constraint::Percentage(25), Constraint::Min(1)]).areas(side);
+        return vec![(Focus::Commits, commits), (Focus::Message, message), (Focus::Diff, rest), (Focus::Chat, chat)];
     }
-    let split = if area.width >= SIDE_BY_SIDE_FROM { Layout::horizontal } else { Layout::vertical };
-    let [diff, chat] = split([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
-    draw_pane(f, app, Focus::Diff, diff);
-    draw_pane(f, app, Focus::Chat, chat);
+    let [commits, message] = Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(side);
+    let mut panes = vec![(Focus::Commits, commits), (Focus::Message, message)];
+    if chat_visible {
+        let split = if rest.width >= SIDE_BY_SIDE_FROM { Layout::horizontal } else { Layout::vertical };
+        let [diff, chat] = split([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(rest);
+        panes.extend([(Focus::Diff, diff), (Focus::Chat, chat)]);
+    } else {
+        panes.push((Focus::Diff, rest));
+    }
+    panes
 }
 
 fn draw_pane(f: &mut Frame, app: &mut App, pane: Focus, area: Rect) {
@@ -455,6 +475,30 @@ mod tests {
         assert!(x < 76 && y > 10, "under the diff on a narrow screen: {x},{y}");
         let (x, y) = claude_title_at(260, 40);
         assert!(x > 76 + 90 && y == 0, "beside the diff on a wide screen: {x},{y}");
+    }
+
+    #[test]
+    fn diff_left_keeps_the_diff_at_full_height_on_the_left() {
+        for (width, chat) in [(120, false), (120, true), (260, false), (260, true)] {
+            let main = Rect::new(0, 0, width, 40);
+            let panes = pane_areas(PaneLayout::DiffLeft, chat, main);
+            let area = |pane| panes.iter().find(|p| p.0 == pane).map(|p| p.1);
+            let diff = area(Focus::Diff).unwrap();
+            assert_eq!((diff.x, diff.y, diff.height), (0, 0, 40), "{width} {chat}");
+            let commits = area(Focus::Commits).unwrap();
+            assert_eq!(commits.right(), width);
+            assert_eq!(area(Focus::Chat).is_some(), chat);
+            // The panes tile the screen.
+            assert_eq!(panes.iter().map(|p| p.1.area()).sum::<u32>(), main.area());
+            if let Some(claude) = area(Focus::Chat) {
+                if width == 120 {
+                    assert_eq!(claude.x, commits.x, "under the message");
+                    assert!(claude.height >= 20, "{claude}");
+                } else {
+                    assert_eq!((claude.x, claude.right()), (diff.right(), commits.x), "between the two");
+                }
+            }
+        }
     }
 
     #[test]

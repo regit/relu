@@ -33,12 +33,24 @@ pub enum Backend {
     Opencode,
 }
 
+/// Where the panes go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, clap::ValueEnum, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaneLayout {
+    /// Commits and message on the left, diff and assistant on the right
+    #[default]
+    DiffRight,
+    /// Diff on the left at full height, everything else on the right
+    DiffLeft,
+}
+
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub assistant: Option<Backend>,
     pub claude: Agent,
     pub opencode: Agent,
+    pub layout: Option<PaneLayout>,
     pub light: Option<bool>,
     pub highlight: Option<bool>,
     pub lsp: Option<bool>,
@@ -107,6 +119,7 @@ mod tests {
         let config = Config::parse(
             r#"
 assistant = "opencode"
+layout = "diff-left"
 light = true
 mouse = false
 
@@ -122,6 +135,7 @@ env = { ANTHROPIC_BASE_URL = "http://localhost:11434", ANTHROPIC_API_KEY = "" }
         .unwrap();
         assert_eq!(config.assistant, Some(Backend::Opencode));
         assert_eq!((config.light, config.mouse, config.bell), (Some(true), Some(false), None));
+        assert_eq!(config.layout, Some(PaneLayout::DiffLeft));
         let opencode = config.agent(Backend::Opencode);
         assert_eq!(opencode.model.as_deref(), Some("ollama/qwen3-coder"));
         assert_eq!(opencode.program.as_deref(), Some("/opt/opencode/bin/opencode"));
@@ -148,6 +162,7 @@ env = { ANTHROPIC_BASE_URL = "http://localhost:11434", ANTHROPIC_API_KEY = "" }
             .collect();
         let config = Config::parse(&all).unwrap();
         assert_eq!((config.light, config.bell), (Some(true), Some(false)));
+        assert_eq!(config.layout, Some(PaneLayout::DiffLeft));
         assert_eq!(config.claude.env["ANTHROPIC_AUTH_TOKEN"], "ollama");
         assert_eq!(config.claude.program.as_deref(), Some("/opt/claude/bin/claude"));
     }

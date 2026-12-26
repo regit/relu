@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `--layout diff-left` (`layout = "diff-left"` in the configuration file)
+  puts the diff on the left at full height, and the commits, the message and
+  the assistant on the right. The default stays `diff-right`.
+
 ## [0.22.0] - 2026-12-26
 
 ### Added

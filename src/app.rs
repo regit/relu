@@ -12,6 +12,7 @@ use git2::Oid;
 use ratatui::text::Line;
 
 use crate::assistant::{Assistant, Event, Request, Running};
+use crate::config::PaneLayout;
 use crate::git::{CommitDetail, CommitDiff, CommitInfo, Pending, RefLabel, Repo, Toward};
 use crate::highlight::{Highlighter, Styled};
 use crate::prompt::{self, Scope};
@@ -147,6 +148,8 @@ pub struct App {
     pub hunk_styles: HashMap<(usize, usize), Option<Vec<Styled>>>,
     /// Use background tints suited to a light terminal.
     pub light: bool,
+    /// Where the panes go.
+    pub layout: PaneLayout,
 
     /// Symbol lookup screens shown over the panes.
     pub lookup: lookup::Lookup,
@@ -213,6 +216,7 @@ impl App {
             highlighter: Some(Highlighter::new()),
             hunk_styles: HashMap::new(),
             light: false,
+            layout: PaneLayout::default(),
             lookup: lookup::Lookup::default(),
             panes: Vec::new(),
             help_open: false,

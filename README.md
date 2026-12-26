@@ -79,6 +79,10 @@ go back to plain green and red lines.
 On a wide terminal (about 240 columns or more), the Claude pane sits beside
 the diff instead of under it.
 
+With `--layout diff-left`, the diff takes the left side at full height, and
+the commits, the message and the Claude pane share the right one. On a wide
+terminal, Claude gets its own column between the two.
+
 The mouse works too: a click focuses a pane, picks a commit in the list or
 moves the cursor to a line of the diff, and the wheel scrolls the pane under
 the pointer. To select text for copying, press `M` to leave the mouse to the
@@ -125,7 +129,8 @@ The command line wins over it. Each assistant has its own settings, so
 
 ```toml
 assistant = "opencode"     # the default one: "claude" or "opencode"
-# Display, as the matching options (all on but light by default):
+# Display, as the matching options (on/off ones are all on but light by default):
+# layout = "diff-left"
 # light = true
 # highlight = false
 # lsp = false

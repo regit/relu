@@ -27,7 +27,7 @@ use ratatui::DefaultTerminal;
 
 use app::App;
 use assistant::{Assistant, ClaudeCli, OpenCodeCli};
-use config::{Backend, Config};
+use config::{Backend, Config, PaneLayout};
 
 /// Review git history commit by commit, tig style, with Claude at hand to
 /// explain a commit or the lines you select.
@@ -61,6 +61,10 @@ struct Cli {
     /// OpenCode executable [default: opencode]
     #[arg(long, value_name = "PROGRAM")]
     opencode: Option<String>,
+
+    /// Where the panes go [default: diff-right]
+    #[arg(long, value_enum)]
+    layout: Option<PaneLayout>,
 
     /// Do not watch the repository for new commits
     #[arg(long)]
@@ -106,6 +110,7 @@ struct Settings {
     lsp: bool,
     mouse: bool,
     light: bool,
+    layout: PaneLayout,
 }
 
 impl Settings {
@@ -129,6 +134,7 @@ impl Settings {
             lsp: on(cli.no_lsp, config.lsp),
             mouse: on(cli.no_mouse, config.mouse),
             light: cli.light || config.light.unwrap_or(false),
+            layout: cli.layout.or(config.layout).unwrap_or_default(),
         }
     }
 
@@ -150,11 +156,13 @@ fn main() -> Result<()> {
     let repo = git::Repo::open(cli.repo.as_deref().unwrap_or(".".as_ref()))?;
     let (refresh, bell, highlight, lsp, mouse, light) =
         (settings.refresh, settings.bell, settings.highlight, settings.lsp, settings.mouse, settings.light);
+    let layout = settings.layout;
     let mut app = App::new(repo, cli.revs, settings.assistant())?;
     if !highlight {
         app.highlighter = None;
     }
     app.light = light;
+    app.layout = layout;
     if lsp {
         app.enable_lsp();
     }
@@ -235,10 +243,12 @@ mod tests {
         let s = settings(&[], "");
         assert_eq!((s.backend, s.program.as_str(), s.model), (Backend::Claude, "claude", None));
         assert!(s.refresh && s.bell && s.highlight && s.lsp && s.mouse && !s.light);
+        assert_eq!(s.layout, PaneLayout::DiffRight);
 
         let file = r#"
 assistant = "opencode"
 light = true
+layout = "diff-left"
 mouse = false
 [opencode]
 model = "ollama/qwen3-coder"
@@ -253,6 +263,8 @@ program = "/opt/claude"
         assert_eq!(s.model.as_deref(), Some("ollama/qwen3-coder"));
         assert_eq!(s.env["OLLAMA_HOST"], "box:11434");
         assert!(s.light && !s.mouse && s.bell);
+        assert_eq!(s.layout, PaneLayout::DiffLeft);
+        assert_eq!(settings(&["--layout", "diff-right"], file).layout, PaneLayout::DiffRight);
         // Another assistant: its own settings from the file.
         let s = settings(&["--assistant", "claude"], file);
         assert_eq!((s.backend, s.program.as_str()), (Backend::Claude, "/opt/claude"));
