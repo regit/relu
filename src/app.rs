@@ -145,6 +145,8 @@ pub struct App {
     /// The request in flight and the commit it is about.
     running: Option<(Oid, Running)>,
     pub chat_visible: bool,
+    /// Hidden with `c`: stays so whatever the commit, until shown again.
+    chat_hidden: bool,
     pub chat_view: Scroll,
     pub chat_follow: Follow,
     /// The line of the chat where the last question starts, as drawn.
@@ -222,6 +224,7 @@ impl App {
             sessions: HashMap::new(),
             running: None,
             chat_visible: false,
+            chat_hidden: false,
             chat_view: Scroll::default(),
             chat_follow: Follow::Question,
             chat_question: 0,
@@ -397,6 +400,7 @@ impl App {
             (None, None) => {
                 self.selected = self.selected.min(self.commits.len() - 1);
                 self.load_selected();
+                self.chat_follows_commit();
             }
         }
         if !rewritten {
@@ -432,6 +436,21 @@ impl App {
         if idx != self.selected {
             self.selected = idx;
             self.load_selected();
+            self.chat_follows_commit();
+        }
+    }
+
+    /// Another commit is on screen: show the chat if there is a conversation
+    /// about it, and leave the room to the diff otherwise.
+    fn chat_follows_commit(&mut self) {
+        let talked = self.session().is_some_and(|s| !s.turns.is_empty());
+        self.set_chat_visible(talked && !self.chat_hidden);
+    }
+
+    fn set_chat_visible(&mut self, visible: bool) {
+        self.chat_visible = visible;
+        if !visible && self.focus == Focus::Chat {
+            self.focus = Focus::Diff;
         }
     }
 
@@ -595,6 +614,7 @@ impl App {
                 };
                 self.running = Some((oid, running));
                 self.chat_visible = true;
+                self.chat_hidden = false;
                 self.chat_follow = Follow::Question;
             }
             Err(e) => self.status = format!("{e:#}"),
@@ -835,10 +855,8 @@ impl App {
             KeyCode::Char('J') | KeyCode::Char('n') => self.select_by(1),
             KeyCode::Char('K') | KeyCode::Char('p') => self.select_by(-1),
             KeyCode::Char('c') => {
-                self.chat_visible = !self.chat_visible;
-                if !self.chat_visible && self.focus == Focus::Chat {
-                    self.focus = Focus::Diff;
-                }
+                self.chat_hidden = self.chat_visible;
+                self.set_chat_visible(!self.chat_visible);
             }
             KeyCode::Char('e') => self.explain(),
             KeyCode::Char('E') => self.explain_commit(),
@@ -1005,6 +1023,56 @@ pub(crate) mod tests {
             tx.send(Event::Done { error: None }).unwrap();
             Ok(Running::new(rx, || {}))
         }
+    }
+
+    #[test]
+    fn the_chat_shows_with_the_commits_that_have_a_conversation() {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(Recorder(Default::default()))).unwrap();
+        let press = |app: &mut App, c| app.on_key(KeyEvent::from(KeyCode::Char(c)));
+        assert!(!app.chat_visible);
+        press(&mut app, 'E');
+        assert!(app.chat_visible, "asking opens it");
+
+        // Gone with the commit, focus included, and back with it.
+        app.focus = Focus::Chat;
+        press(&mut app, 'J');
+        assert_eq!((app.selected, app.chat_visible, app.focus), (1, false, Focus::Diff));
+        press(&mut app, 'K');
+        assert_eq!((app.chat_visible, app.focus), (true, Focus::Diff));
+
+        // Opened without a conversation: for this commit only.
+        press(&mut app, 'J');
+        press(&mut app, 'c');
+        assert!(app.chat_visible);
+        press(&mut app, 'K');
+        press(&mut app, 'J');
+        assert!(!app.chat_visible);
+
+        // Hidden: it stays so until asked for.
+        press(&mut app, 'K');
+        press(&mut app, 'c');
+        press(&mut app, 'J');
+        press(&mut app, 'K');
+        assert!(!app.chat_visible);
+        press(&mut app, 'c');
+        press(&mut app, 'J');
+        press(&mut app, 'K');
+        assert!(app.chat_visible);
+    }
+
+    #[test]
+    fn a_chat_opened_on_uncommitted_changes_stays_as_they_change() {
+        let (dir, _repo, _) = sample();
+        std::fs::write(dir.path().join("b.txt"), "one\n").unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.on_key(KeyEvent::from(KeyCode::Char('c')));
+        let before = app.current_oid();
+        std::fs::write(dir.path().join("b.txt"), "one\ntwo\n").unwrap();
+        assert!(app.reload());
+        assert_ne!(app.current_oid(), before);
+        assert!(app.chat_visible);
     }
 
     #[test]

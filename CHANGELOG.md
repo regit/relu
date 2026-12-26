@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 - A long answer is shown from its question on, instead of scrolling to its
   end as it comes in. The border of the pane tells how many lines are below;
   going to the end (`G`) follows the answer from there.
+- The assistant's pane closes on commits without a conversation, leaving its
+  room to the diff, and opens again on those with one. Hidden with `c`, it
+  stays so until `c` or the next question.
 
 ## [0.22.0] - 2026-12-26
 

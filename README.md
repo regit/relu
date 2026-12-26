@@ -182,7 +182,7 @@ Press `?` at any time for the keys available in the current context.
 | `f` | have Claude change the code: the same lines as `a`, in a new commit right after the one on screen |
 | `S` `S` | squash the commit on screen into the one before it |
 | `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
-| `c` | show / hide the Claude pane |
+| `c` | show / hide the Claude pane (it otherwise shows on the commits with a conversation) |
 | `y` | in the Claude pane, copy the last answer to the clipboard (as Markdown, through the terminal: OSC 52) |
 | `M` | leave the mouse to the terminal to select text, or take it back |
 | `z` | zoom the focused pane |

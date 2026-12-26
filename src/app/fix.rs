@@ -101,6 +101,7 @@ impl App {
                 self.sessions.entry(job.base).or_default().start_turn(label);
                 self.running = Some((job.base, running));
                 self.chat_visible = true;
+                self.chat_hidden = false;
                 self.chat_follow = Follow::Question;
                 true
             }
@@ -142,7 +143,9 @@ impl App {
                     if let Some(idx) = self.commits.iter().position(|o| *o == base) {
                         self.select(idx);
                     }
-                    // The resolution to accept or not is at the end.
+                    // The resolution to accept or not is at the end, to be
+                    // seen even if the pane was hidden.
+                    self.chat_visible = true;
                     self.chat_follow = Follow::End;
                 }
                 Err(e) => self.drop_fix(&format!("the conflict is not resolved: {e:#}")),
@@ -280,6 +283,7 @@ impl App {
             self.selected = idx;
         }
         self.load_selected();
+        self.chat_follows_commit();
         // Marked as new in the list, though it is on screen.
         self.fresh.clear();
         self.fresh.insert(select);
