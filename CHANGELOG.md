@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 - `t` hides the changes to tests in the diff, and shows them again:
   test files, and the tests inside Rust (`#[cfg(test)]`) and C
   (`#ifdef UNITTESTS`) files. `--no-tests` (`tests = false` in the
-  configuration file) starts with them hidden.
+  configuration file) starts with them hidden. A mark in the title of the
+  diff tells that they are, and how many lines that is.
 
 ## [0.23.0] - 2026-12-26
 

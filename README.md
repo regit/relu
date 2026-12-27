@@ -81,9 +81,10 @@ commit, until pressed again; `--no-tests` (or `tests = false` in the
 configuration file) starts that way. This leaves out the test files, known by
 their names (`tests/`, `test_*.py`, `*_test.go`, `*.spec.ts`…), and the tests
 inside other files: Rust items under `#[cfg(test)]` or `#[test]`, C code under
-`#ifdef UNITTESTS`. The title of the diff tells how many lines are hidden. The
-list of changed files stays complete, and so does what Claude is given when
-asked about the whole commit.
+`#ifdef UNITTESTS`. While they are hidden, the title of
+the diff starts with a `tests hidden` mark and the number of lines left out.
+The list of changed files stays complete, and so does what Claude is given
+when asked about the whole commit.
 
 On a wide terminal (about 240 columns or more), the Claude pane sits beside
 the diff instead of under it.

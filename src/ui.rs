@@ -399,12 +399,18 @@ fn highlight_visible(app: &mut App, top: usize, height: usize) {
 
 fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Diff;
-    let mut title = match app.diff.lines.get(app.cursor) {
+    let title = match app.diff.lines.get(app.cursor) {
         Some(l) => format!(" Diff: {} ({}/{}) ", app.diff.files[l.file].path, l.file + 1, app.diff.files.len()),
         None => " Diff ".into(),
     };
-    if let Some((added, deleted)) = app.hidden_tests() {
-        title.push_str(&format!("· tests hidden (+{added} -{deleted}) "));
+    let mut title = Line::from(title);
+    if !app.show_tests {
+        // First, where a long path does not push it out of the pane.
+        let badge = match app.hidden_tests() {
+            Some((added, deleted)) => format!(" tests hidden +{added} -{deleted} "),
+            None => " tests hidden: none here ".into(),
+        };
+        title.spans.insert(0, Span::styled(badge, Style::new().fg(Color::Black).bg(Color::Yellow)));
     }
     let block = block(title, focused);
     let inner = block.inner(area);
@@ -690,12 +696,21 @@ mod tests {
         crate::git::tests::commit(&git2::Repository::open(dir.path()).unwrap(), "only tests\n");
         let repo = crate::git::Repo::open(dir.path()).unwrap();
         let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
-        app.toggle_tests();
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-        terminal.draw(|f| draw(f, &mut app)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let screen: String = (0..30).flat_map(|y| (0..120).map(move |x| buffer[(x, y)].symbol())).collect();
-        assert!(screen.contains(" Diff · tests hidden (+1 -0) "), "{screen}");
+        let mut screen = |app: &mut App| -> String {
+            terminal.draw(|f| draw(f, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..30).flat_map(|y| (0..120).map(move |x| buffer[(x, y)].symbol())).collect()
+        };
+        assert!(!screen(&mut app).contains("tests hidden"));
+        app.toggle_tests();
+        app.status.clear();
+        // Said for a commit without tests too: the setting still holds.
+        app.select(1);
+        assert!(screen(&mut app).contains(" tests hidden: none here  Diff: a.c "));
+        app.select(0);
+        let screen = screen(&mut app);
+        assert!(screen.contains(" tests hidden +1 -0  Diff "), "{screen}");
         assert!(screen.contains("A test_a.py +1 -0"), "the list of files is complete: {screen}");
     }
 
