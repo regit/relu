@@ -14,6 +14,7 @@ use crate::config::PaneLayout;
 use crate::git::{FileDiff, LineKind, RefKind, RefLabel};
 use crate::highlight::Highlighter;
 use crate::markdown;
+use crate::prompt::Scope;
 use crate::session::Session;
 use crate::text::{expand_tabs, wrap};
 use unicode_width::UnicodeWidthStr;
@@ -566,8 +567,12 @@ fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
             Purpose::Ask => "ask about",
             Purpose::Fix => "change",
             Purpose::Comment => "comment on",
+            Purpose::Reply => "answer about",
         };
-        let prompt = format!("{verb} {}> ", app.scope_label(input.scope));
+        let prompt = match (input.purpose, input.scope) {
+            (Purpose::Reply, Scope::Commit) => format!("answer {}> ", app.assistant_name()),
+            _ => format!("{verb} {}> ", app.scope_label(input.scope)),
+        };
         // Keep the cursor in view when the question is longer than the line.
         let room = (area.width as usize).saturating_sub(prompt.width() + 1).max(1);
         let (chars, cursor) = (input.line.chars(), input.line.cursor());

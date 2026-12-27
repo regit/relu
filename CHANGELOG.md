@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `f` gives the assistant the conversation about the commit, so a change can
+  refer to what was discussed ("apply that renaming"). Resolving a conflict
+  gets it too, and later questions are told of the fixes made in between.
+- When the assistant asks something instead of making the change, `f` answers
+  it and the fix goes on. It used to be dropped.
+
 ## [0.24.0] - 2026-12-27
 
 ### Added

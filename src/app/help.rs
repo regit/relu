@@ -36,6 +36,8 @@ impl App {
             Some("drop the selection")
         } else if self.running.is_some() {
             Some("cancel Claude's running answer")
+        } else if self.awaiting_reply() {
+            Some("drop the fix Claude waits for an answer about")
         } else if self.asked.is_some() {
             Some("clear the highlight of the lines last asked about (a then asks about the commit)")
         } else if self.zoom {
@@ -170,7 +172,11 @@ impl App {
             claude.push(("E", "explain the whole commit".into()));
         }
         claude.push(("a", format!("ask a question about {question}")));
-        claude.push(("f", format!("have Claude change {question}, in a new commit after this one")));
+        if self.awaiting_reply() {
+            claude.push(("f", "answer Claude about the fix, which changed nothing so far".into()));
+        } else {
+            claude.push(("f", format!("have Claude change {question}, in a new commit after this one")));
+        }
         claude.push((
             "r",
             if self.focus == Focus::Chat {

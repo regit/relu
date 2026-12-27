@@ -18,7 +18,7 @@ use crate::prompt::{self, Known, Scope};
 /// A change to the code being made, from the request to the moved branch.
 pub struct FixJob {
     /// The commit the fix goes after.
-    base: Oid,
+    pub(super) base: Oid,
     /// Where the branch was when the fix started.
     head: Oid,
     /// Commits of the branch still to replay, oldest first.
@@ -27,6 +27,8 @@ pub struct FixJob {
     replayed: Vec<(Oid, Oid)>,
     worktree: Worktree,
     request: String,
+    /// The assistant's conversation in the worktree, to go on with it.
+    pub(super) session: Option<String>,
     /// The fix, once committed.
     fix: Option<Oid>,
     pub stage: Stage,
@@ -36,6 +38,9 @@ pub struct FixJob {
 pub enum Stage {
     /// Claude is making the change.
     Editing,
+    /// Claude changed nothing, and may have asked something: the user is to
+    /// answer, or drop the fix. Nothing would be lost with it.
+    Reply,
     /// Claude is resolving the conflicts of replaying this commit.
     Resolving { commit: Oid, files: Vec<String> },
     /// Claude resolved the conflicts of this commit, as this new commit;
@@ -44,11 +49,20 @@ pub enum Stage {
 }
 
 impl App {
+    /// Whether something is going on that a fix or a squash must wait for,
+    /// said in the status line. A fix waiting for an answer gives way.
+    fn fix_busy(&mut self) -> bool {
+        let busy = self.running.is_some() || self.fix.as_ref().is_some_and(|f| f.stage != Stage::Reply);
+        if busy {
+            self.status = format!("{} is busy (Esc to cancel)", self.assistant.name());
+        }
+        busy
+    }
+
     /// Have Claude change the code of the commit on screen as `request`
     /// says, about `scope`.
     pub(super) fn start_fix(&mut self, scope: Scope, request: &str) {
-        if self.running.is_some() || self.fix.is_some() {
-            self.status = format!("{} is busy (Esc to cancel)", self.assistant.name());
+        if self.fix_busy() {
             return;
         }
         let Some(detail) = &self.detail else { return };
@@ -68,13 +82,17 @@ impl App {
             Scope::Commit => format!("Fix: {request}"),
             scope => format!("[{}] Fix: {request}", self.scope_label(scope)),
         };
-        let prompt = prompt::build(detail, self.diff_for(scope), scope, request, Known::Nothing);
+        // The worktree gets a conversation of its own: tell it what was said.
+        let said = self.session().map_or(&[][..], |s| &s.turns);
+        let request_in_context = prompt::fix_request(request, said);
+        let prompt = prompt::build(detail, self.diff_for(scope), scope, &request_in_context, Known::Nothing);
         let job = FixJob {
             base,
             head,
             todo,
             replayed: Vec::new(),
             request: request.to_string(),
+            session: None,
             fix: None,
             stage: Stage::Editing,
             worktree,
@@ -84,21 +102,54 @@ impl App {
         }
     }
 
-    /// Start Claude on the worktree of `job`, in the conversation of the
-    /// commit being fixed. Returns false if it could not be started.
+    /// Go on with the fix that changed nothing so far, with the user's
+    /// answer, in the same conversation and worktree.
+    pub(super) fn reply_to_fix(&mut self, scope: Scope, answer: &str) {
+        if self.fix_busy() || !self.awaiting_reply() {
+            return;
+        }
+        let (Some(detail), Some(mut job)) = (&self.detail, self.fix.take()) else { return };
+        // The branch may have moved in the meantime.
+        match self.repo.commits_after(job.base).and_then(|todo| Ok((todo, self.repo.head_oid()?))) {
+            Ok((todo, head)) => (job.todo, job.head) = (todo, head),
+            Err(e) => {
+                self.status = format!("cannot change this commit: {e:#}");
+                return;
+            }
+        }
+        let label = match scope {
+            Scope::Commit => answer.to_string(),
+            scope => format!("[{}] {answer}", self.scope_label(scope)),
+        };
+        // Without a conversation to go on with, start again from what was said.
+        let prompt = if job.session.is_some() {
+            prompt::build(detail, &self.diff, scope, answer, Known::Current)
+        } else {
+            let said = self.session().map_or(&[][..], |s| &s.turns);
+            prompt::build(detail, self.diff_for(scope), scope, &prompt::fix_request(answer, said), Known::Nothing)
+        };
+        job.request.push_str(&format!("\n\n{answer}"));
+        job.stage = if self.ask_in_worktree(&job, label, prompt) { Stage::Editing } else { Stage::Reply };
+        self.fix = Some(job);
+    }
+
+    /// Start Claude on the worktree of `job`, shown with the conversation of
+    /// the commit being fixed. Returns false if it could not be started.
     fn ask_in_worktree(&mut self, job: &FixJob, label: String, prompt: String) -> bool {
         let request = Request {
             prompt,
             system: prompt::SYSTEM_FIX.into(),
-            // The conversation about the commit lives in the repository; this
-            // one starts afresh in the worktree.
-            resume: None,
+            // The conversation about the commit lives in the repository and
+            // cannot go on in the worktree, which has its own.
+            resume: job.session.clone(),
             cwd: job.worktree.path.clone(),
             edit: true,
         };
         match self.assistant.ask(request) {
             Ok(running) => {
-                self.sessions.entry(job.base).or_default().start_turn(label);
+                let session = self.sessions.entry(job.base).or_default();
+                session.start_turn(label);
+                session.turns.last_mut().unwrap().aside = true;
                 self.running = Some((job.base, running));
                 self.chat_visible = true;
                 self.chat_hidden = false;
@@ -127,7 +178,11 @@ impl App {
                         self.fix.as_mut().unwrap().fix = Some(fix);
                         self.replay();
                     }
-                    Ok(None) => self.drop_fix(&format!("{} changed nothing", self.assistant.name())),
+                    Ok(None) => {
+                        self.fix.as_mut().unwrap().stage = Stage::Reply;
+                        let name = self.assistant.name();
+                        self.status = format!("{name} changed nothing: f answers it, Esc drops the fix");
+                    }
                     Err(e) => self.drop_fix(&format!("cannot commit the fix: {e:#}")),
                 }
             }
@@ -150,7 +205,7 @@ impl App {
                 }
                 Err(e) => self.drop_fix(&format!("the conflict is not resolved: {e:#}")),
             },
-            Stage::Confirm { .. } => {}
+            Stage::Reply | Stage::Confirm { .. } => {}
         }
     }
 
@@ -168,9 +223,13 @@ impl App {
                 Ok(Picked::Conflict(files)) => {
                     let info = self.repo.info(commit).ok();
                     let (short, subject) = info.map(|i| (i.short, i.summary)).unwrap_or_default();
-                    let job = self.fix.take().unwrap();
+                    let mut job = self.fix.take().unwrap();
+                    // Another task, told what was said before it.
+                    job.session = None;
+                    let said = self.sessions.get(&job.base).map_or(&[][..], |s| &s.turns);
+                    let request = prompt::fix_request(&job.request, said);
                     let label = format!("Resolve the conflict with {short} {subject}");
-                    let prompt = prompt::resolve(&short, &subject, &files, &job.request);
+                    let prompt = prompt::resolve(&short, &subject, &files, &request);
                     if self.ask_in_worktree(&job, label, prompt) {
                         self.fix = Some(FixJob { stage: Stage::Resolving { commit, files }, ..job });
                     } else {
@@ -238,8 +297,7 @@ impl App {
 
     /// `S`: squash the commit on screen into its parent, at the second press.
     pub(super) fn squash_key(&mut self, armed: Option<Oid>) {
-        if self.running.is_some() || self.fix.is_some() {
-            self.status = format!("{} is busy (Esc to cancel)", self.assistant.name());
+        if self.fix_busy() {
             return;
         }
         let oid = self.current_oid();
@@ -308,12 +366,15 @@ mod tests {
     use std::rc::Rc;
 
     type Edit = Box<dyn Fn(&Path)>;
+    type Place = (Option<String>, std::path::PathBuf);
 
     /// Plays Claude: each request applies the next edit to the directory it
     /// runs in, and records the prompt.
     struct Scripted {
         edits: RefCell<VecDeque<Edit>>,
         prompts: Rc<RefCell<Vec<String>>>,
+        /// The conversations and directories of the changes asked for.
+        places: Rc<RefCell<Vec<Place>>>,
         /// What it says to a question, which edits nothing.
         answer: RefCell<Option<Vec<Event>>>,
     }
@@ -321,12 +382,13 @@ mod tests {
     impl Assistant for Scripted {
         fn ask(&self, request: Request) -> anyhow::Result<Running> {
             if !request.edit {
+                self.prompts.borrow_mut().push(request.prompt);
                 let (tx, rx) = std::sync::mpsc::channel();
                 let events = self.answer.borrow_mut().take().expect("a question was not expected");
                 events.into_iter().for_each(|e| tx.send(e).unwrap());
                 return Ok(Running::new(rx, || {}));
             }
-            assert!(request.resume.is_none());
+            self.places.borrow_mut().push((request.resume, request.cwd.clone()));
             if let Some(edit) = self.edits.borrow_mut().pop_front() {
                 edit(&request.cwd);
             }
@@ -351,6 +413,7 @@ mod tests {
         let claude = Scripted {
             edits: RefCell::new(edits.into()),
             prompts: prompts.clone(),
+            places: Rc::default(),
             answer: RefCell::new(Some(vec![
                 Event::Text("f.txt:2: why?".into()),
                 Event::Done { error: Some("overloaded".into()) },
@@ -487,8 +550,52 @@ mod tests {
         // Nothing changed: nothing to commit.
         let (_dir, mut app, ids, _) = app_without_edits();
         request(&mut app, "nothing");
-        assert_eq!(app.status, "Claude changed nothing");
+        assert_eq!(app.status, "Claude changed nothing: f answers it, Esc drops the fix");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.fix.is_none() && app.status == "fix dropped", "{}", app.status);
         assert_eq!(app.repo.head_oid().unwrap(), ids[2]);
+    }
+
+    #[test]
+    fn a_fix_that_asks_goes_on_with_the_answer() {
+        let (_dir, repo, ids) = branch();
+        let (prompts, places) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let claude = Scripted {
+            edits: RefCell::new(vec![Box::new(|_: &Path| ()) as Edit, write("A\n1\n2\nb\n3\n4\nc\n")].into()),
+            prompts: prompts.clone(),
+            places: places.clone(),
+            answer: RefCell::new(Some(vec![Event::Text("Upcase it.".into()), Event::Done { error: None }])),
+        };
+        let mut app = App::new(repo, Vec::new(), Box::new(claude)).unwrap();
+        app.select(2);
+        press(&mut app, KeyCode::Char('E'));
+
+        // The fix knows what was said before it.
+        request(&mut app, "do that");
+        let told = "Assistant: Upcase it.\n\n</conversation>\n\nThe change to make now: do that\n";
+        assert!(prompts.borrow()[1].ends_with(told), "{}", prompts.borrow()[1]);
+        assert!(app.awaiting_reply() && !app.busy());
+        app.select(1);
+        assert!(!app.awaiting_reply(), "only on its commit");
+        app.select(2);
+        assert!(app.hints().starts_with("Claude changed nothing"), "{}", app.hints());
+        assert!(app.title().ends_with("answer?"));
+        // Giving up the answer keeps the fix waiting.
+        press(&mut app, KeyCode::Char('f'));
+        assert_eq!(app.input.as_ref().unwrap().purpose, super::super::Purpose::Reply);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.awaiting_reply());
+
+        // The answer goes to the same conversation, in the same worktree.
+        request(&mut app, "the first line");
+        assert_eq!(prompts.borrow()[2], "the first line\n");
+        assert_eq!(places.borrow()[0].0, None);
+        assert_eq!(places.borrow()[1], (Some("worktree".into()), places.borrow()[0].1.clone()));
+        assert!(app.fix.is_none() && app.status.starts_with("fix committed after"), "{}", app.status);
+        assert_eq!(head_text(&app), "A\n1\n2\nB\n3\n4\nC\n");
+        // The conversation about the commit will be told of the fix.
+        let untold: Vec<&str> = app.sessions[&ids[0]].untold().iter().map(|t| t.question.as_str()).collect();
+        assert_eq!(untold, ["Fix: do that", "the first line"]);
     }
 
     fn app_without_edits() -> (tempfile::TempDir, App, Vec<Oid>, Rc<RefCell<Vec<String>>>) {

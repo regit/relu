@@ -4,9 +4,12 @@
 //! Builds what is sent to the assistant.
 
 use crate::git::{CommitDetail, CommitDiff, LineKind, Pending};
+use crate::session::Turn;
 
 /// Above this size the diff is not inlined; Claude reads it with `git show`.
 const MAX_INLINE_DIFF: usize = 100_000;
+/// Of a conversation handed over to another one, the end is kept up to this size.
+const MAX_CONVERSATION: usize = 50_000;
 
 pub const SYSTEM: &str = "You are helping a developer review git history, one commit at a time, \
 from a terminal tool. Your working directory is the repository under review: read files and use \
@@ -19,8 +22,49 @@ pub const SYSTEM_FIX: &str = "You are helping a developer review git history, on
 from a terminal tool, and they asked you to change the code. Your working directory is a checkout \
 made for you alone: edit the files there to make the change. Keep the change to what was asked, \
 in the style of the surrounding code. Do not commit and do not run commands that change git state: \
-the tool commits your work itself. When you are done, sum up what you changed in a few lines. Your \
+the tool commits your work itself. If you cannot tell what is wanted, change nothing and ask: the \
+user can reply. When you are done, sum up what you changed in a few lines. Your \
 answer is shown in a narrow text pane: use short paragraphs and simple lists, no tables, no headings.";
+
+/// `turns` as text, for a conversation that did not see them; empty when
+/// there are none. The oldest are left out of a long one.
+pub fn conversation(turns: &[Turn]) -> String {
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for turn in turns.iter().rev() {
+        let text = format!("User: {}\n\nAssistant: {}\n\n", turn.question, turn.final_answer());
+        size += text.len();
+        if size > MAX_CONVERSATION && !kept.is_empty() {
+            kept.push("(earlier exchanges left out)\n\n".into());
+            break;
+        }
+        kept.push(text);
+    }
+    kept.reverse();
+    kept.concat()
+}
+
+/// A request for a change, after the discussion of the commit it may refer to.
+pub fn fix_request(request: &str, turns: &[Turn]) -> String {
+    match conversation(turns).as_str() {
+        "" => request.to_string(),
+        said => format!(
+            "This is what the user and you said about this commit so far. The request may refer to it.\n\n\
+             <conversation>\n{said}</conversation>\n\nThe change to make now: {request}"
+        ),
+    }
+}
+
+/// A question, after the fixes `turns` that its conversation did not see.
+pub fn after_fixes(question: &str, turns: &[Turn]) -> String {
+    match conversation(turns).as_str() {
+        "" => question.to_string(),
+        said => format!(
+            "Since your last answer the user asked for changes to the code, in a conversation apart:\n\n\
+             <conversation>\n{said}</conversation>\n\n{question}"
+        ),
+    }
+}
 
 /// The request to resolve the conflicts left in `files` by applying
 /// `commit` (`subject`) on top of a fix made with `request`.
@@ -190,6 +234,18 @@ mod tests {
         assert!(p.contains("```diff\ndiff --git a/a.c b/a.c\n"));
         assert!(p.contains("+long b;\n"));
         assert!(p.ends_with("```\n\nExplain.\n"));
+    }
+
+    #[test]
+    fn a_long_conversation_loses_its_beginning() {
+        let turn = |q: &str, answer: String| Turn { question: q.into(), answer, ..Turn::default() };
+        assert_eq!(fix_request("Do it", &[]), "Do it");
+        let turns = [turn("first", "x".repeat(40_000)), turn("second", "y".repeat(40_000)), turn("third", "z".into())];
+        let said = conversation(&turns);
+        assert!(said.starts_with("(earlier exchanges left out)\n\nUser: second\n"), "{}", &said[..80]);
+        assert!(said.ends_with("User: third\n\nAssistant: z\n\n"));
+        // The last exchange is there whatever its size.
+        assert!(conversation(&[turn("big", "x".repeat(60_000))]).starts_with("User: big"));
     }
 
     #[test]

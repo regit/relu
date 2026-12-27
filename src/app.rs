@@ -72,6 +72,8 @@ pub enum Purpose {
     Fix,
     /// A review comment, copied for a session outside relu.
     Comment,
+    /// The answer to what the assistant asked instead of making a change.
+    Reply,
 }
 
 /// A question being typed in the bottom line.
@@ -693,8 +695,9 @@ impl App {
             (Some(_), shown) if shown != Some(oid) => Known::Outdated,
             _ => Known::Current,
         };
+        let question = prompt::after_fixes(question, session.untold());
         let request = Request {
-            prompt: prompt::build(detail, diff, scope, question, known),
+            prompt: prompt::build(detail, diff, scope, &question, known),
             system: prompt::SYSTEM.into(),
             resume: session.id.clone(),
             cwd: self.repo.workdir().to_path_buf(),
@@ -724,7 +727,7 @@ impl App {
         };
         // A fix that lands changes what is on screen: not while something is
         // being typed about it. Its events wait.
-        let fixing = self.fix.is_some() && !self.awaiting_confirmation();
+        let fixing = self.fix_running();
         if fixing && self.input.is_some() {
             return false;
         }
@@ -739,6 +742,11 @@ impl App {
         // Claude works on a fix in a conversation of its own: the one about
         // the commit is not to be replaced by it.
         if fixing {
+            for event in &events {
+                if let (Event::Session(id), Some(job)) = (event, &mut self.fix) {
+                    job.session = Some(id.clone());
+                }
+            }
             events.retain(|e| !matches!(e, Event::Session(_)));
         }
         if let Some(session) = self.sessions.get_mut(oid) {
@@ -761,6 +769,17 @@ impl App {
     /// Claude resolved a conflict and the user is to accept it or not.
     pub fn awaiting_confirmation(&self) -> bool {
         self.fix.as_ref().is_some_and(|f| matches!(f.stage, fix::Stage::Confirm { .. }))
+    }
+
+    /// The assistant is at work on a fix: the request in flight is a step of it.
+    fn fix_running(&self) -> bool {
+        self.fix.as_ref().is_some_and(|f| matches!(f.stage, fix::Stage::Editing | fix::Stage::Resolving { .. }))
+    }
+
+    /// The assistant answered the request for a fix of the commit on screen
+    /// without changing anything, maybe with a question.
+    pub fn awaiting_reply(&self) -> bool {
+        self.fix.as_ref().is_some_and(|f| f.stage == fix::Stage::Reply && f.base == self.current_oid())
     }
 
     /// Put the last answer about the commit on screen on the clipboard, as
@@ -830,6 +849,7 @@ impl App {
             return;
         };
         running.cancel();
+        let fixing = self.fix_running();
         self.review_of = None;
         if let Some(session) = self.sessions.get_mut(&oid) {
             session.apply(Event::Done { error: Some("cancelled".into()) });
@@ -840,7 +860,9 @@ impl App {
             }
         }
         self.status = "request cancelled".into();
-        self.drop_fix("fix cancelled");
+        if fixing {
+            self.drop_fix("fix cancelled");
+        }
     }
 
     /// Open the question line: about the selected lines if there are any,
@@ -851,7 +873,11 @@ impl App {
             self.status = "f changes a commit: commit these changes first".into();
             return;
         }
-        let lines = self.selection().or(self.asked);
+        // A fix waiting for an answer goes on, with only the lines selected
+        // since: it knows the others.
+        let reply = purpose == Purpose::Fix && self.awaiting_reply();
+        let purpose = if reply { Purpose::Reply } else { purpose };
+        let lines = self.selection().or(self.asked.filter(|_| !reply));
         let scope = lines.map_or(Scope::Commit, |(a, b)| Scope::Lines(a, b));
         self.input = Some(Input { scope, line: line::LineEdit::default(), purpose });
     }
@@ -877,6 +903,11 @@ impl App {
             Purpose::Ask => {}
             Purpose::Fix => {
                 self.start_fix(input.scope, question);
+                self.anchor = None;
+                return;
+            }
+            Purpose::Reply => {
+                self.reply_to_fix(input.scope, question);
                 self.anchor = None;
                 return;
             }
@@ -1032,6 +1063,8 @@ impl App {
             // Selection dropped; nothing else to do.
         } else if self.running.is_some() {
             self.cancel_request();
+        } else if self.awaiting_reply() {
+            self.drop_fix("fix dropped");
         } else if self.asked.take().is_some() {
             // Highlight of the lines last asked about dropped.
         } else {
@@ -1119,6 +1152,8 @@ impl App {
         }
         let state = if self.awaiting_confirmation() {
             Some("y/n?".to_string())
+        } else if self.fix.as_ref().is_some_and(|f| f.stage == fix::Stage::Reply) && !self.busy() {
+            Some("answer?".to_string())
         } else if self.busy() {
             Some(format!("{} answering", self.assistant.name()))
         } else if !self.fresh.is_empty() {
@@ -1141,6 +1176,12 @@ impl App {
         if self.awaiting_confirmation() {
             return format!(
                 "{} resolved a conflict (see its pane): y keep the resolution and go on  n drop the fix",
+                self.assistant.name()
+            );
+        }
+        if self.awaiting_reply() && !self.busy() && self.anchor.is_none() {
+            return format!(
+                "{} changed nothing (see its pane): f answer it and go on with the fix  Esc drop the fix  ? keys",
                 self.assistant.name()
             );
         }

@@ -19,6 +19,9 @@ pub struct Turn {
     pub activity: Option<String>,
     pub error: Option<String>,
     pub done: bool,
+    /// Part of a fix: said in a conversation of its own, which the one
+    /// about the commit does not know.
+    pub aside: bool,
 }
 
 #[derive(Debug, Default)]
@@ -50,6 +53,13 @@ impl Session {
     pub fn start_turn(&mut self, question: String) {
         self.turns.push(Turn { question, ..Turn::default() });
         self.revision += 1;
+    }
+
+    /// The turns the conversation about the commit was not told of: the
+    /// fixes made since its last answer.
+    pub fn untold(&self) -> &[Turn] {
+        let told = self.turns.iter().rposition(|t| !t.aside).map_or(0, |i| i + 1);
+        &self.turns[told..]
     }
 
     /// Add `text` to the last answer, as a paragraph of its own.

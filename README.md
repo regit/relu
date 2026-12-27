@@ -238,6 +238,11 @@ commit, and the rest of the branch is replayed on top of it with git
 cherry-pick, still in the temporary worktree. Only then does the branch move,
 with `git reset --keep`, which refuses rather than lose uncommitted changes.
 
+Claude is given your conversation about the commit, so the request can refer to
+it ("apply that renaming"). When it has a question instead of a change, press
+`f` again on that commit to answer it: the fix goes on from there. `Esc` drops
+it.
+
 When a later commit conflicts with the change, Claude resolves the conflict
 and the result is shown in the Claude pane: `y` keeps it and goes on, `n` (or
 `Esc`) drops the fix and leaves the branch as it was. A dropped fix stays
