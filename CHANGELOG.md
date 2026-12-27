@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `Tab` goes from the commit list to the diff, then to the assistant's pane;
+  the message comes last (`Shift-Tab` from the list).
+
 ### Fixed
 
 - `f` gives the assistant the conversation about the commit, so a change can

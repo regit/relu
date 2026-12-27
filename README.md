@@ -177,7 +177,7 @@ Press `?` at any time for the keys available in the current context.
 | Key | Action |
 | --- | --- |
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `g`/`G` | move or scroll in the focused pane |
-| `Tab` / `Shift-Tab` | focus next / previous pane |
+| `Tab` / `Shift-Tab` | focus next / previous pane: commits, diff, Claude, message |
 | `Enter` | from the commit list, go to the diff |
 | `J`/`K` (or `n`/`p`) | next / previous commit, from any pane |
 | `B` | first commit after the base branch (where it forked from main, master or its upstream): review a pull request in order from there with `K`/`p` |

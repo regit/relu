@@ -1073,10 +1073,13 @@ impl App {
     }
 
     fn cycle_focus(&mut self, step: isize) {
-        let mut order = vec![Focus::Commits, Focus::Message, Focus::Diff];
+        // The message comes last, though it is next to the list on screen: it
+        // needs the focus only when it is too long for its pane.
+        let mut order = vec![Focus::Commits, Focus::Diff];
         if self.chat_visible {
             order.push(Focus::Chat);
         }
+        order.push(Focus::Message);
         let at = order.iter().position(|f| *f == self.focus).unwrap_or(0) as isize;
         self.focus = order[(at + step).rem_euclid(order.len() as isize) as usize];
     }
@@ -1321,6 +1324,25 @@ pub(crate) mod tests {
         app.asked = Some((b, app.cursor));
         press(&mut app, 't');
         assert_eq!((app.cursor, app.asked), (find(&app, "fn b() {}").unwrap(), None));
+    }
+
+    #[test]
+    fn tab_goes_from_the_list_to_the_diff_and_the_message_comes_last() {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        let mut order = |code, chat| -> Vec<Focus> {
+            app.chat_visible = chat;
+            app.focus = Focus::Commits;
+            let mut press = || {
+                app.on_key(KeyEvent::from(code));
+                app.focus
+            };
+            (0..4).map(|_| press()).collect()
+        };
+        use Focus::{Chat, Commits, Diff, Message};
+        assert_eq!(order(KeyCode::Tab, false), [Diff, Message, Commits, Diff]);
+        assert_eq!(order(KeyCode::Tab, true), [Diff, Chat, Message, Commits]);
+        assert_eq!(order(KeyCode::BackTab, true), [Message, Chat, Diff, Commits]);
     }
 
     #[test]
