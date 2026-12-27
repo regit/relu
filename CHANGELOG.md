@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `/` searches for text in the diff. Matches are highlighted, `n` and `N` go
+  to the next and previous one, and `Esc` ends the search, giving `n` back to
+  the next commit. Case matters only when the text has capitals.
+
 ### Changed
 
 - `Tab` goes from the commit list to the diff, then to the assistant's pane;

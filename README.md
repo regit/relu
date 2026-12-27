@@ -185,6 +185,8 @@ Press `?` at any time for the keys available in the current context.
 | `{` / `}` | previous / next file |
 | `<` | show 10 more lines of context around the hunk under the cursor |
 | `>` | hide the lines last shown with `<` |
+| `/` | search for text in the diff; case matters only if you type capitals |
+| `n`/`N` | in the diff during a search, next / previous match (`Esc` ends the search, `J`/`K` still change commit) |
 | `h`/`l` | scroll the diff sideways |
 | `e` | ask Claude to explain the selected lines if any, else the hunk under the cursor (in the diff pane), else the commit |
 | `E` | ask Claude to explain the whole commit |

@@ -9,6 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
+use crate::app::search::matches;
 use crate::app::{App, Focus, Follow, Purpose};
 use crate::config::PaneLayout;
 use crate::git::{FileDiff, LineKind, RefKind, RefLabel};
@@ -398,6 +399,27 @@ fn highlight_visible(app: &mut App, top: usize, height: usize) {
     }
 }
 
+/// `pieces` with the characters that `found` tells, by position in the line,
+/// shown as matches of the search.
+fn mark(pieces: Vec<(Style, String)>, found: impl Fn(usize) -> bool) -> Vec<(Style, String)> {
+    let mut out: Vec<(Style, String)> = Vec::with_capacity(pieces.len());
+    let mut i = 0;
+    for (style, text) in pieces {
+        let mut last = None;
+        for c in text.chars() {
+            let hit = found(i);
+            if last != Some(hit) {
+                let style = if hit { style.fg(Color::Black).bg(Color::Yellow) } else { style };
+                out.push((style, String::new()));
+                last = Some(hit);
+            }
+            out.last_mut().expect("one was just added").1.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Diff;
     let title = match app.diff.lines.get(app.cursor) {
@@ -466,6 +488,16 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
                 std::iter::once(sign).chain(code.iter().cloned()).collect()
             }
             None => vec![(Style::new(), expand_tabs(&l.patch_text()))],
+        };
+        let pieces = match &app.search {
+            Some(query) => {
+                // The sign is not part of the code searched.
+                let sign = usize::from(matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context));
+                let text: String = pieces.iter().flat_map(|p| p.1.chars()).skip(sign).collect();
+                let found = matches(&text, query);
+                mark(pieces, |i| i >= sign && found.iter().any(|m| m.contains(&(i - sign))))
+            }
+            None => pieces,
         };
         // Apply the horizontal scroll, then pad so the background fills the row.
         let mut skip = app.diff_x;
@@ -568,8 +600,10 @@ fn draw_bottom(f: &mut Frame, app: &mut App, area: Rect) {
             Purpose::Fix => "change",
             Purpose::Comment => "comment on",
             Purpose::Reply => "answer about",
+            Purpose::Search => "search",
         };
         let prompt = match (input.purpose, input.scope) {
+            (Purpose::Search, _) => "/".into(),
             (Purpose::Reply, Scope::Commit) => format!("answer {}> ", app.assistant_name()),
             _ => format!("{verb} {}> ", app.scope_label(input.scope)),
         };
@@ -717,6 +751,23 @@ mod tests {
         let screen = screen(&mut app);
         assert!(screen.contains(" tests hidden +1 -0  Diff "), "{screen}");
         assert!(screen.contains("A test_a.py +1 -0"), "the list of files is complete: {screen}");
+    }
+
+    #[test]
+    fn matches_are_highlighted_in_the_diff() {
+        let (_dir, repo, _) = sample();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.search = Some("ong b".into());
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let marked: String = (0..40)
+            .flat_map(|y| (0..120).map(move |x| (x, y)))
+            .map(|at| &buffer[at])
+            .filter(|c| (c.fg, c.bg) == (Color::Black, Color::Yellow))
+            .map(|c| c.symbol())
+            .collect();
+        assert_eq!(marked, "ong b");
     }
 
     #[test]

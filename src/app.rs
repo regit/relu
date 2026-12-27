@@ -23,6 +23,7 @@ pub mod help;
 pub mod line;
 pub mod lookup;
 pub mod mouse;
+pub mod search;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -72,6 +73,8 @@ pub enum Purpose {
     Fix,
     /// A review comment, copied for a session outside relu.
     Comment,
+    /// Text to look for in the diff.
+    Search,
     /// The answer to what the assistant asked instead of making a change.
     Reply,
 }
@@ -155,6 +158,8 @@ pub struct App {
     /// Lines the last question was about; they stay highlighted so the
     /// answer can be read against them.
     pub asked: Option<(usize, usize)>,
+    /// Text looked for in the diff, highlighted there.
+    pub search: Option<String>,
     pub message_view: Scroll,
 
     assistant: Box<dyn Assistant>,
@@ -240,6 +245,7 @@ impl App {
             diff_x: 0,
             anchor: None,
             asked: None,
+            search: None,
             message_view: Scroll::default(),
             assistant,
             sessions: HashMap::new(),
@@ -901,6 +907,8 @@ impl App {
         }
         match input.purpose {
             Purpose::Ask => {}
+            // As typed: blanks may matter.
+            Purpose::Search => return self.start_search(&text),
             Purpose::Fix => {
                 self.start_fix(input.scope, question);
                 self.anchor = None;
@@ -1040,6 +1048,9 @@ impl App {
             KeyCode::Char('t') => self.toggle_tests(),
             KeyCode::Char('M') => self.toggle_mouse(),
             KeyCode::Char('B') => self.select_first_after_base(),
+            KeyCode::Char(c @ ('n' | 'N')) if self.focus == Focus::Diff && self.search.is_some() => {
+                self.search_again(c == 'n');
+            }
             KeyCode::Char('J') | KeyCode::Char('n') => self.select_by(1),
             KeyCode::Char('K') | KeyCode::Char('p') => self.select_by(-1),
             KeyCode::Char('c') => {
@@ -1061,6 +1072,8 @@ impl App {
     fn on_escape(&mut self) {
         if self.anchor.take().is_some() {
             // Selection dropped; nothing else to do.
+        } else if self.focus == Focus::Diff && self.search.take().is_some() {
+            // Highlight of the text searched dropped.
         } else if self.running.is_some() {
             self.cancel_request();
         } else if self.awaiting_reply() {
@@ -1120,6 +1133,10 @@ impl App {
             KeyCode::Char('{') => {
                 let t = self.file_starts().rev().find(|s| *s < cur);
                 self.jump(t, "files");
+            }
+            KeyCode::Char('/') => {
+                self.input =
+                    Some(Input { scope: Scope::Commit, line: line::LineEdit::default(), purpose: Purpose::Search });
             }
             KeyCode::Char('<') => self.expand_hunk(),
             KeyCode::Char('>') => self.shrink_hunk(),
@@ -1194,8 +1211,11 @@ impl App {
             Focus::Diff if self.anchor.is_some() => {
                 "j/k extend selection  e explain it  a ask about it  r comment on it  Esc drop selection".into()
             }
+            Focus::Diff if self.search.is_some() => {
+                format!("n/N next/previous match  / search  Esc end the search  e explain hunk  v select  {common}")
+            }
             Focus::Diff => format!(
-                "e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  t tests  {common}"
+                "e explain hunk  E commit  d symbol  v select  / search  [/] hunk  {{/}} file  </> more/less context  t tests  {common}"
             ),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
             Focus::Chat => format!("j/k scroll  y copy answer  d symbol  e explain  {common}"),

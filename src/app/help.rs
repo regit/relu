@@ -34,6 +34,8 @@ impl App {
     fn escape_target(&self) -> Option<&'static str> {
         if self.anchor.is_some() {
             Some("drop the selection")
+        } else if self.focus == Focus::Diff && self.search.is_some() {
+            Some("end the search: n is the next commit again")
         } else if self.running.is_some() {
             Some("cancel Claude's running answer")
         } else if self.awaiting_reply() {
@@ -145,6 +147,8 @@ impl App {
                     ("<", "show more lines around the hunk"),
                     (">", "hide the lines last shown with <"),
                     ("h/l  ←/→", "scroll sideways"),
+                    ("/", "search for text"),
+                    ("n/N", "next / previous match, during a search"),
                     ("v", "start selecting lines"),
                     ("d", "look up a symbol of the line under the cursor"),
                 ],
@@ -192,7 +196,10 @@ impl App {
 
         let mut anywhere = vec![
             ("Tab / Shift-Tab", "next / previous pane".to_string()),
-            ("J/K  n/p", "next / previous commit".into()),
+            (
+                if self.focus == Focus::Diff && self.search.is_some() { "J/K" } else { "J/K  n/p" },
+                "next / previous commit".into(),
+            ),
             ("B", "first commit after the base branch, to review a branch in order".into()),
             ("S", "squash this commit into the one before it (press twice)".into()),
             ("t", if self.show_tests { "hide the tests in the diff" } else { "show the tests in the diff" }.into()),
