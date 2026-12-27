@@ -34,7 +34,7 @@ impl App {
     fn escape_target(&self) -> Option<&'static str> {
         if self.anchor.is_some() {
             Some("drop the selection")
-        } else if self.focus == Focus::Diff && self.search.is_some() {
+        } else if self.searching() {
             Some("end the search: n is the next commit again")
         } else if self.running.is_some() {
             Some("cancel Claude's running answer")
@@ -147,8 +147,6 @@ impl App {
                     ("<", "show more lines around the hunk"),
                     (">", "hide the lines last shown with <"),
                     ("h/l  ←/→", "scroll sideways"),
-                    ("/", "search for text"),
-                    ("n/N", "next / previous match, during a search"),
                     ("v", "start selecting lines"),
                     ("d", "look up a symbol of the line under the cursor"),
                 ],
@@ -194,12 +192,21 @@ impl App {
             claude.push(("", "Claude is answering: a new question must wait or Esc".into()));
         }
 
-        let mut anywhere = vec![
+        let mut anywhere = Vec::new();
+        if self.focus != Focus::Message {
+            let what = match self.focus {
+                Focus::Commits => "search the titles, hashes, branches and tags",
+                Focus::Chat => "search the conversation",
+                _ => "search the diff",
+            };
+            anywhere.push(("/", what.to_string()));
+        }
+        if self.searching() {
+            anywhere.push(("n/N", "next / previous match".into()));
+        }
+        anywhere.extend([
             ("Tab / Shift-Tab", "next / previous pane".to_string()),
-            (
-                if self.focus == Focus::Diff && self.search.is_some() { "J/K" } else { "J/K  n/p" },
-                "next / previous commit".into(),
-            ),
+            (if self.searching() { "J/K" } else { "J/K  n/p" }, "next / previous commit".into()),
             ("B", "first commit after the base branch, to review a branch in order".into()),
             ("S", "squash this commit into the one before it (press twice)".into()),
             ("t", if self.show_tests { "hide the tests in the diff" } else { "show the tests in the diff" }.into()),
@@ -213,7 +220,7 @@ impl App {
                 }
                 .into(),
             ),
-        ];
+        ]);
         if let Some(what) = self.escape_target() {
             anywhere.push(("Esc", what.into()));
         }

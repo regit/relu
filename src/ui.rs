@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::search::matches;
+use crate::app::search::{is_hash, matches};
 use crate::app::{App, Focus, Follow, Purpose};
 use crate::config::PaneLayout;
 use crate::git::{FileDiff, LineKind, RefKind, RefLabel};
@@ -187,27 +187,39 @@ fn draw_commits(f: &mut Frame, app: &mut App, area: Rect) {
     app.commits_view.top = follow(app.commits_view.top, app.selected, height);
     let top = app.commits_view.top;
 
+    let query = app.searches.get(&Focus::Commits).cloned();
     let mut lines = Vec::with_capacity(height);
     for idx in top..(top + height).min(app.commits.len()) {
         let selected = idx == app.selected;
         let fresh = app.fresh.contains(&app.commits[idx]);
-        let labels = label_spans(app.labels.get(&app.commits[idx]).map_or(&[], Vec::as_slice));
+        let mut labels = label_spans(app.labels.get(&app.commits[idx]).map_or(&[], Vec::as_slice));
         let pending = app.pending_of(app.commits[idx]).is_some();
+        let sha = app.commits[idx].to_string();
         let Some(info) = app.info(idx) else {
             lines.push(Line::raw("?"));
             continue;
         };
+        let mut hash = Style::new().fg(if fresh { Color::Green } else { Color::Cyan });
+        let summary = if pending { Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD) } else { Style::new() };
+        let mut title = vec![Span::styled(info.summary.clone(), summary)];
+        if let Some(query) = &query {
+            if !pending && is_hash(&sha, query) {
+                hash = hash.fg(Color::Black).bg(FOUND);
+            }
+            // Each on its own, as they are searched.
+            labels = labels.into_iter().flat_map(|l| mark_spans(vec![l], query, FOUND)).collect();
+            title = mark_spans(title, query, FOUND);
+        }
         let marker = if fresh { "*" } else { " " };
         let mut spans = vec![
             Span::styled(marker, Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)),
-            Span::styled(info.short.clone(), Style::new().fg(if fresh { Color::Green } else { Color::Cyan })),
+            Span::styled(info.short.clone(), hash),
             Span::raw(" "),
             Span::styled(info.date.clone(), Style::new().fg(Color::Blue)),
             Span::raw(" "),
         ];
         spans.extend(labels);
-        let summary = if pending { Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD) } else { Style::new() };
-        spans.push(Span::styled(info.summary.clone(), summary));
+        spans.extend(title);
         let mut line = Line::from(spans);
         if selected {
             let mut style = Style::new().add_modifier(Modifier::REVERSED);
@@ -399,9 +411,20 @@ fn highlight_visible(app: &mut App, top: usize, height: usize) {
     }
 }
 
-/// `pieces` with the characters that `found` tells, by position in the line,
-/// shown as matches of the search.
-fn mark(pieces: Vec<(Style, String)>, found: impl Fn(usize) -> bool) -> Vec<(Style, String)> {
+/// Matches of a search.
+const FOUND: Color = Color::Yellow;
+/// The one gone to, in a pane without a cursor to tell.
+const FOUND_HERE: Color = Color::Green;
+
+/// `pieces` of a line with the matches of `query` on the `colour` given. The
+/// first `skip` characters are not searched.
+fn mark(pieces: Vec<(Style, String)>, skip: usize, query: &str, colour: Color) -> Vec<(Style, String)> {
+    let text: String = pieces.iter().flat_map(|p| p.1.chars()).skip(skip).collect();
+    let ranges = matches(&text, query);
+    if ranges.is_empty() {
+        return pieces;
+    }
+    let found = |i: usize| i >= skip && ranges.iter().any(|m| m.contains(&(i - skip)));
     let mut out: Vec<(Style, String)> = Vec::with_capacity(pieces.len());
     let mut i = 0;
     for (style, text) in pieces {
@@ -409,7 +432,7 @@ fn mark(pieces: Vec<(Style, String)>, found: impl Fn(usize) -> bool) -> Vec<(Sty
         for c in text.chars() {
             let hit = found(i);
             if last != Some(hit) {
-                let style = if hit { style.fg(Color::Black).bg(Color::Yellow) } else { style };
+                let style = if hit { style.fg(Color::Black).bg(colour) } else { style };
                 out.push((style, String::new()));
                 last = Some(hit);
             }
@@ -418,6 +441,12 @@ fn mark(pieces: Vec<(Style, String)>, found: impl Fn(usize) -> bool) -> Vec<(Sty
         }
     }
     out
+}
+
+/// The same for drawn text.
+fn mark_spans(spans: Vec<Span<'static>>, query: &str, colour: Color) -> Vec<Span<'static>> {
+    let pieces = spans.into_iter().map(|s| (s.style, s.content.into_owned())).collect();
+    mark(pieces, 0, query, colour).into_iter().map(|(style, text)| Span::styled(text, style)).collect()
 }
 
 fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
@@ -489,13 +518,11 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
             }
             None => vec![(Style::new(), expand_tabs(&l.patch_text()))],
         };
-        let pieces = match &app.search {
+        let pieces = match app.searches.get(&Focus::Diff) {
             Some(query) => {
                 // The sign is not part of the code searched.
                 let sign = usize::from(matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context));
-                let text: String = pieces.iter().flat_map(|p| p.1.chars()).skip(sign).collect();
-                let found = matches(&text, query);
-                mark(pieces, |i| i >= sign && found.iter().any(|m| m.contains(&(i - sign))))
+                mark(pieces, sign, query, FOUND)
             }
             None => pieces,
         };
@@ -589,7 +616,13 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
         1 => block.title_bottom(" 1 more line "),
         n => block.title_bottom(format!(" {n} more lines ")),
     };
-    let visible: Vec<Line> = lines.iter().skip(app.chat_view.top).take(height).cloned().collect();
+    let mut visible: Vec<Line> = lines.iter().skip(app.chat_view.top).take(height).cloned().collect();
+    if let Some(query) = app.searches.get(&Focus::Chat) {
+        for (i, line) in visible.iter_mut().enumerate() {
+            let here = app.chat_match == Some(app.chat_view.top + i);
+            line.spans = mark_spans(std::mem::take(&mut line.spans), query, if here { FOUND_HERE } else { FOUND });
+        }
+    }
     f.render_widget(Paragraph::new(visible).block(block), area);
 }
 
@@ -757,7 +790,7 @@ mod tests {
     fn matches_are_highlighted_in_the_diff() {
         let (_dir, repo, _) = sample();
         let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
-        app.search = Some("ong b".into());
+        app.searches = [(Focus::Diff, "ong b".into()), (Focus::Commits, "CHANGE".to_lowercase())].into();
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -767,7 +800,7 @@ mod tests {
             .filter(|c| (c.fg, c.bg) == (Color::Black, Color::Yellow))
             .map(|c| c.symbol())
             .collect();
-        assert_eq!(marked, "ong b");
+        assert_eq!(marked, "changeong b", "in the list, then in the diff");
     }
 
     #[test]

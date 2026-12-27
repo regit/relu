@@ -25,7 +25,7 @@ pub mod lookup;
 pub mod mouse;
 pub mod search;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Focus {
     Commits,
     Message,
@@ -73,7 +73,7 @@ pub enum Purpose {
     Fix,
     /// A review comment, copied for a session outside relu.
     Comment,
-    /// Text to look for in the diff.
+    /// Text to look for in the focused pane.
     Search,
     /// The answer to what the assistant asked instead of making a change.
     Reply,
@@ -158,8 +158,10 @@ pub struct App {
     /// Lines the last question was about; they stay highlighted so the
     /// answer can be read against them.
     pub asked: Option<(usize, usize)>,
-    /// Text looked for in the diff, highlighted there.
-    pub search: Option<String>,
+    /// Text looked for in each pane, highlighted there.
+    pub searches: HashMap<Focus, String>,
+    /// The line of the chat, as drawn, of the match last gone to.
+    pub chat_match: Option<usize>,
     pub message_view: Scroll,
 
     assistant: Box<dyn Assistant>,
@@ -245,7 +247,8 @@ impl App {
             diff_x: 0,
             anchor: None,
             asked: None,
-            search: None,
+            searches: HashMap::new(),
+            chat_match: None,
             message_view: Scroll::default(),
             assistant,
             sessions: HashMap::new(),
@@ -339,6 +342,7 @@ impl App {
         self.asked = None;
         self.message_view.top = 0;
         self.chat_view.top = 0;
+        self.chat_match = None;
         self.chat_follow = Follow::Question;
     }
 
@@ -1046,9 +1050,10 @@ impl App {
             KeyCode::BackTab => self.cycle_focus(-1),
             KeyCode::Char('z') => self.zoom = !self.zoom,
             KeyCode::Char('t') => self.toggle_tests(),
+            KeyCode::Char('/') => self.open_search(),
             KeyCode::Char('M') => self.toggle_mouse(),
             KeyCode::Char('B') => self.select_first_after_base(),
-            KeyCode::Char(c @ ('n' | 'N')) if self.focus == Focus::Diff && self.search.is_some() => {
+            KeyCode::Char(c @ ('n' | 'N')) if self.searching() => {
                 self.search_again(c == 'n');
             }
             KeyCode::Char('J') | KeyCode::Char('n') => self.select_by(1),
@@ -1072,7 +1077,7 @@ impl App {
     fn on_escape(&mut self) {
         if self.anchor.take().is_some() {
             // Selection dropped; nothing else to do.
-        } else if self.focus == Focus::Diff && self.search.take().is_some() {
+        } else if self.searches.remove(&self.focus).is_some() {
             // Highlight of the text searched dropped.
         } else if self.running.is_some() {
             self.cancel_request();
@@ -1133,10 +1138,6 @@ impl App {
             KeyCode::Char('{') => {
                 let t = self.file_starts().rev().find(|s| *s < cur);
                 self.jump(t, "files");
-            }
-            KeyCode::Char('/') => {
-                self.input =
-                    Some(Input { scope: Scope::Commit, line: line::LineEdit::default(), purpose: Purpose::Search });
             }
             KeyCode::Char('<') => self.expand_hunk(),
             KeyCode::Char('>') => self.shrink_hunk(),
@@ -1211,14 +1212,14 @@ impl App {
             Focus::Diff if self.anchor.is_some() => {
                 "j/k extend selection  e explain it  a ask about it  r comment on it  Esc drop selection".into()
             }
-            Focus::Diff if self.search.is_some() => {
-                format!("n/N next/previous match  / search  Esc end the search  e explain hunk  v select  {common}")
+            _ if self.searching() => {
+                format!("n/N next/previous match  / search  Esc end the search  e explain  {common}")
             }
             Focus::Diff => format!(
                 "e explain hunk  E commit  d symbol  v select  / search  [/] hunk  {{/}} file  </> more/less context  t tests  {common}"
             ),
-            Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
-            Focus::Chat => format!("j/k scroll  y copy answer  d symbol  e explain  {common}"),
+            Focus::Commits => format!("j/k move  Enter diff  / search  e explain  {common}"),
+            Focus::Chat => format!("j/k scroll  / search  y copy answer  d symbol  e explain  {common}"),
             _ => format!("j/k scroll  e explain  {common}"),
         }
     }

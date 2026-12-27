@@ -8,9 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `/` searches for text in the diff. Matches are highlighted, `n` and `N` go
-  to the next and previous one, and `Esc` ends the search, giving `n` back to
-  the next commit. Case matters only when the text has capitals.
+- `/` searches for text in the focused pane: the diff, the conversation with
+  the assistant, or the commit list (titles, hashes, branches and tags).
+  Matches are highlighted, `n` and `N` go to the next and previous one, and
+  `Esc` ends the search, giving `n` back to the next commit. Each pane has
+  its own search. Case matters only when the text has capitals.
 
 ### Changed
 
