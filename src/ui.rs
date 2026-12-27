@@ -229,7 +229,7 @@ struct MessageContent {
 
 impl MessageContent {
     fn new(app: &App, inner: Rect) -> Self {
-        let changed = &app.diff.files;
+        let changed = &app.whole_diff().files;
         if inner.width < FILES_BESIDE_FROM || changed.is_empty() {
             let mut text = message_text(app, inner.width as usize);
             if app.detail.is_some() && !changed.is_empty() {
@@ -291,7 +291,7 @@ fn draw_message(f: &mut Frame, app: &mut App, area: Rect) {
         f.render_widget(Block::new().borders(Borders::LEFT).border_style(Color::DarkGray), rule);
         f.render_widget(Paragraph::new(files.split_off(top.min(files.len()))), files_area);
         // The totals are the title of the column, in the border of the pane.
-        let mut title = files_summary(&app.diff.files);
+        let mut title = files_summary(&app.whole_diff().files);
         title.spans.insert(0, Span::raw(" "));
         title.spans.push(Span::raw(" "));
         let width = (title.width() as u16).min(files_area.width);
@@ -399,10 +399,13 @@ fn highlight_visible(app: &mut App, top: usize, height: usize) {
 
 fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Diff;
-    let title = match app.diff.lines.get(app.cursor) {
+    let mut title = match app.diff.lines.get(app.cursor) {
         Some(l) => format!(" Diff: {} ({}/{}) ", app.diff.files[l.file].path, l.file + 1, app.diff.files.len()),
         None => " Diff ".into(),
     };
+    if let Some((added, deleted)) = app.hidden_tests() {
+        title.push_str(&format!("· tests hidden (+{added} -{deleted}) "));
+    }
     let block = block(title, focused);
     let inner = block.inner(area);
     let (width, height) = (inner.width as usize, inner.height as usize);
@@ -678,6 +681,22 @@ mod tests {
         let end = rows.iter().position(|r| r.contains(" Diff")).unwrap() - 1;
         let inside = rows[end - 1].replace(['│', ' '], "");
         assert!(!inside.is_empty(), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_diff_title_tells_that_tests_are_hidden() {
+        let (dir, _repo, _) = sample();
+        std::fs::write(dir.path().join("test_a.py"), "one\n").unwrap();
+        crate::git::tests::commit(&git2::Repository::open(dir.path()).unwrap(), "only tests\n");
+        let repo = crate::git::Repo::open(dir.path()).unwrap();
+        let mut app = App::new(repo, Vec::new(), Box::new(NoAssistant)).unwrap();
+        app.toggle_tests();
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..30).flat_map(|y| (0..120).map(move |x| buffer[(x, y)].symbol())).collect();
+        assert!(screen.contains(" Diff · tests hidden (+1 -0) "), "{screen}");
+        assert!(screen.contains("A test_a.py +1 -0"), "the list of files is complete: {screen}");
     }
 
     #[test]

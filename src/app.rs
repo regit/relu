@@ -137,7 +137,12 @@ pub struct App {
     pub commits_view: Scroll,
 
     pub detail: Option<CommitDetail>,
+    /// The diff on screen: without the changes to tests when they are hidden.
     pub diff: CommitDiff,
+    /// The whole diff, when `diff` leaves the tests out.
+    full_diff: Option<CommitDiff>,
+    /// Changes to tests are shown (`t`).
+    pub show_tests: bool,
     /// Line under the cursor in `diff.lines`.
     pub cursor: usize,
     pub diff_view: Scroll,
@@ -226,6 +231,8 @@ impl App {
             commits_view: Scroll::default(),
             detail: None,
             diff: CommitDiff::default(),
+            full_diff: None,
+            show_tests: true,
             cursor: 0,
             diff_view: Scroll::default(),
             diff_x: 0,
@@ -309,11 +316,11 @@ impl App {
                     detail.date = "not committed yet".into();
                 }
                 self.detail = Some(detail);
-                self.diff = diff;
+                self.set_diff(diff);
             }
             (Err(e), _) | (_, Err(e)) => {
                 self.detail = None;
-                self.diff = CommitDiff::default();
+                self.set_diff(CommitDiff::default());
                 self.status = format!("cannot load commit: {e}");
             }
         }
@@ -322,10 +329,70 @@ impl App {
         self.diff_x = 0;
         self.anchor = None;
         self.asked = None;
-        self.hunk_styles.clear();
         self.message_view.top = 0;
         self.chat_view.top = 0;
         self.chat_follow = Follow::Question;
+    }
+
+    /// Put the diff of the selected commit on screen, without its tests if
+    /// they are hidden.
+    fn set_diff(&mut self, whole: CommitDiff) {
+        self.hunk_styles.clear();
+        if self.show_tests {
+            (self.diff, self.full_diff) = (whole, None);
+        } else {
+            self.diff = self.repo.without_tests(self.current_oid(), &whole);
+            self.full_diff = Some(whole);
+        }
+    }
+
+    /// The diff of the selected commit, tests included.
+    pub fn whole_diff(&self) -> &CommitDiff {
+        self.full_diff.as_ref().unwrap_or(&self.diff)
+    }
+
+    /// The diff to take a question about `scope` from: hidden or not, tests
+    /// are part of the commit.
+    fn diff_for(&self, scope: Scope) -> &CommitDiff {
+        match scope {
+            Scope::Commit => self.whole_diff(),
+            Scope::Lines(..) => &self.diff,
+        }
+    }
+
+    /// Lines added and removed in the tests left out of the diff on screen.
+    pub fn hidden_tests(&self) -> Option<(usize, usize)> {
+        let count = |d: &CommitDiff| d.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.deleted));
+        let (whole, shown) = (self.full_diff.as_ref()?, &self.diff);
+        let (all, left) = (count(whole), count(shown));
+        (all != left || whole.files.len() != shown.files.len()).then(|| (all.0 - left.0, all.1 - left.1))
+    }
+
+    /// Hide the tests in the diff, or show them again, staying at the same
+    /// place or the nearest one left.
+    pub fn toggle_tests(&mut self) {
+        let whole = match self.repo.diff(self.current_oid()) {
+            Ok(diff) => diff,
+            Err(e) => {
+                self.status = format!("cannot load commit: {e}");
+                return;
+            }
+        };
+        let row = self.cursor.saturating_sub(self.diff_view.top);
+        let before = std::mem::take(&mut self.diff);
+        self.show_tests = !self.show_tests;
+        self.set_diff(whole);
+        self.anchor = None;
+        // Lines asked about stay so only if they are the same ones.
+        let same = |i: usize| self.diff.same_line(&before, i);
+        self.asked = self.asked.and_then(|(a, b)| Some((same(a)?, same(b)?)).filter(|(x, y)| y - x == b - a));
+        self.cursor = self.diff.nearest_line(&before, self.cursor);
+        self.diff_view.top = self.cursor.saturating_sub(row);
+        self.status = match (self.show_tests, self.hidden_tests()) {
+            (true, _) => "tests shown".into(),
+            (false, Some(_)) => "tests hidden: t shows them".into(),
+            (false, None) => "tests hidden: there are none in this commit".into(),
+        };
     }
 
     // ----- following a repository that is being committed to -----
@@ -548,6 +615,7 @@ impl App {
         };
         let Some((at, k)) = self.diff.expand(f, h, toward, EXPAND_BY, &content, old) else {
             let neighbour = match toward {
+                _ if self.diff.beside_hidden(f, h, toward) => "hidden tests (t shows them)",
                 Toward::Above if h > 0 => "the previous hunk",
                 Toward::Above => "the start of the file",
                 Toward::Below if h + 1 < self.diff.files[f].hunks.len() => "the next hunk",
@@ -614,6 +682,11 @@ impl App {
             return;
         };
         let oid = self.commits[self.selected];
+        // Not `diff_for`: the session is borrowed too.
+        let diff = match scope {
+            Scope::Commit => self.full_diff.as_ref().unwrap_or(&self.diff),
+            Scope::Lines(..) => &self.diff,
+        };
         let session = self.sessions.entry(oid).or_default();
         let known = match (&session.id, session.shown) {
             (None, _) => Known::Nothing,
@@ -621,7 +694,7 @@ impl App {
             _ => Known::Current,
         };
         let request = Request {
-            prompt: prompt::build(detail, &self.diff, scope, question, known),
+            prompt: prompt::build(detail, diff, scope, question, known),
             system: prompt::SYSTEM.into(),
             resume: session.id.clone(),
             cwd: self.repo.workdir().to_path_buf(),
@@ -933,6 +1006,7 @@ impl App {
             KeyCode::Tab => self.cycle_focus(1),
             KeyCode::BackTab => self.cycle_focus(-1),
             KeyCode::Char('z') => self.zoom = !self.zoom,
+            KeyCode::Char('t') => self.toggle_tests(),
             KeyCode::Char('M') => self.toggle_mouse(),
             KeyCode::Char('B') => self.select_first_after_base(),
             KeyCode::Char('J') | KeyCode::Char('n') => self.select_by(1),
@@ -1013,7 +1087,7 @@ impl App {
             }
             KeyCode::Char('<') => self.expand_hunk(),
             KeyCode::Char('>') => self.shrink_hunk(),
-            KeyCode::Char('v') => {
+            KeyCode::Char('v') if !self.diff.lines.is_empty() => {
                 self.anchor = if self.anchor.is_some() { None } else { Some(cur) };
                 self.asked = None;
             }
@@ -1077,7 +1151,7 @@ impl App {
                 "j/k extend selection  e explain it  a ask about it  r comment on it  Esc drop selection".into()
             }
             Focus::Diff => format!(
-                "e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  {common}"
+                "e explain hunk  E commit  d symbol  v select  [/] hunk  {{/}} file  </> more/less context  t tests  {common}"
             ),
             Focus::Commits => format!("j/k move  Enter diff  e explain  {common}"),
             Focus::Chat => format!("j/k scroll  y copy answer  d symbol  e explain  {common}"),
@@ -1159,6 +1233,53 @@ pub(crate) mod tests {
         assert!(app.reload());
         assert_ne!(app.current_oid(), before);
         assert!(app.chat_visible);
+    }
+
+    #[test]
+    fn tests_are_hidden_from_the_diff_but_not_from_the_assistant() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = git2::Repository::init(dir.path()).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("a.rs", "fn a() {}\n");
+        commit(&git, "first\n");
+        write("a.rs", "fn b() {}\n#[cfg(test)]\nmod t {}\n");
+        write("test_b.py", "one\n");
+        commit(&git, "second\n");
+        write("test_b.py", "two\n");
+        commit(&git, "only tests\n");
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let repo = Repo::open(dir.path()).unwrap();
+        let mut app = App::new(repo, Vec::new(), Box::new(Recorder(asked.clone()))).unwrap();
+        let press = |app: &mut App, c| app.on_key(KeyEvent::from(KeyCode::Char(c)));
+        let find = |app: &App, text: &str| app.diff.lines.iter().position(|l| l.text == text);
+        app.focus = Focus::Diff;
+
+        // Nothing left: every key is safe there.
+        press(&mut app, 't');
+        assert!(app.diff.lines.is_empty());
+        assert_eq!((app.hidden_tests(), app.whole_diff().files.len()), (Some((1, 1)), 1));
+        "vjk[]{}<>".chars().for_each(|c| press(&mut app, c));
+        assert_eq!(app.selection(), None);
+
+        // It holds for the other commits.
+        press(&mut app, 'J');
+        assert_eq!((app.diff.files.len(), app.hidden_tests()), (1, Some((3, 0))));
+        assert_eq!((find(&app, "mod t {}"), find(&app, "one")), (None, None));
+        press(&mut app, 'E');
+        app.poll_assistant();
+        assert!(asked.borrow()[0].contains("+mod t {}") && asked.borrow()[0].contains("+one"));
+
+        // The cursor and the lines asked about stay on their lines.
+        app.cursor = find(&app, "fn b() {}").unwrap();
+        app.asked = Some((app.cursor - 1, app.cursor));
+        press(&mut app, 't');
+        let b = find(&app, "fn b() {}").unwrap();
+        assert_eq!((app.cursor, app.asked, app.hidden_tests()), (b, Some((b - 1, b)), None));
+        // From a hidden line: the nearest one left in the file.
+        app.cursor = find(&app, "mod t {}").unwrap();
+        app.asked = Some((b, app.cursor));
+        press(&mut app, 't');
+        assert_eq!((app.cursor, app.asked), (find(&app, "fn b() {}").unwrap(), None));
     }
 
     #[test]

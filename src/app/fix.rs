@@ -68,7 +68,7 @@ impl App {
             Scope::Commit => format!("Fix: {request}"),
             scope => format!("[{}] Fix: {request}", self.scope_label(scope)),
         };
-        let prompt = prompt::build(detail, &self.diff, scope, request, Known::Nothing);
+        let prompt = prompt::build(detail, self.diff_for(scope), scope, request, Known::Nothing);
         let job = FixJob {
             base,
             head,

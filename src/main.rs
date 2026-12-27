@@ -11,6 +11,7 @@ mod markdown;
 mod prompt;
 mod session;
 mod symbols;
+mod test_code;
 mod text;
 mod ui;
 
@@ -88,6 +89,10 @@ struct Cli {
     #[arg(long)]
     no_mouse: bool,
 
+    /// Leave tests out of the diffs (t shows them)
+    #[arg(long)]
+    no_tests: bool,
+
     /// Use background colours suited to a light terminal
     #[arg(long)]
     light: bool,
@@ -109,6 +114,7 @@ struct Settings {
     highlight: bool,
     lsp: bool,
     mouse: bool,
+    tests: bool,
     light: bool,
     layout: PaneLayout,
 }
@@ -133,6 +139,7 @@ impl Settings {
             highlight: on(cli.no_highlight, config.highlight),
             lsp: on(cli.no_lsp, config.lsp),
             mouse: on(cli.no_mouse, config.mouse),
+            tests: on(cli.no_tests, config.tests),
             light: cli.light || config.light.unwrap_or(false),
             layout: cli.layout.or(config.layout).unwrap_or_default(),
         }
@@ -156,13 +163,17 @@ fn main() -> Result<()> {
     let repo = git::Repo::open(cli.repo.as_deref().unwrap_or(".".as_ref()))?;
     let (refresh, bell, highlight, lsp, mouse, light) =
         (settings.refresh, settings.bell, settings.highlight, settings.lsp, settings.mouse, settings.light);
-    let layout = settings.layout;
+    let (layout, tests) = (settings.layout, settings.tests);
     let mut app = App::new(repo, cli.revs, settings.assistant())?;
     if !highlight {
         app.highlighter = None;
     }
     app.light = light;
     app.layout = layout;
+    if !tests {
+        app.toggle_tests();
+        app.status.clear();
+    }
     if lsp {
         app.enable_lsp();
     }
@@ -242,7 +253,7 @@ mod tests {
         // Nothing anywhere.
         let s = settings(&[], "");
         assert_eq!((s.backend, s.program.as_str(), s.model), (Backend::Claude, "claude", None));
-        assert!(s.refresh && s.bell && s.highlight && s.lsp && s.mouse && !s.light);
+        assert!(s.refresh && s.bell && s.highlight && s.lsp && s.mouse && s.tests && !s.light);
         assert_eq!(s.layout, PaneLayout::Auto);
 
         let file = r#"
@@ -250,6 +261,7 @@ assistant = "opencode"
 light = true
 layout = "diff-left"
 mouse = false
+tests = false
 [opencode]
 model = "ollama/qwen3-coder"
 env = { OLLAMA_HOST = "box:11434" }
@@ -262,7 +274,7 @@ program = "/opt/claude"
         assert_eq!((s.backend, s.program.as_str()), (Backend::Opencode, "opencode"));
         assert_eq!(s.model.as_deref(), Some("ollama/qwen3-coder"));
         assert_eq!(s.env["OLLAMA_HOST"], "box:11434");
-        assert!(s.light && !s.mouse && s.bell);
+        assert!(s.light && !s.mouse && !s.tests && s.bell);
         assert_eq!(s.layout, PaneLayout::DiffLeft);
         assert_eq!(settings(&["--layout", "diff-right"], file).layout, PaneLayout::DiffRight);
         // Another assistant: its own settings from the file.
@@ -274,5 +286,6 @@ program = "/opt/claude"
         let s = settings(&["--model", "qwen3:8b", "--opencode", "/bin/oc", "--no-bell", "origin/main.."], file);
         assert_eq!((s.program.as_str(), s.model.as_deref()), ("/bin/oc", Some("qwen3:8b")));
         assert!(!s.bell);
+        assert!(!settings(&["--no-tests"], "tests = true").tests);
     }
 }

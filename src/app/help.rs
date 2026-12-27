@@ -189,6 +189,7 @@ impl App {
             ("J/K  n/p", "next / previous commit".into()),
             ("B", "first commit after the base branch, to review a branch in order".into()),
             ("S", "squash this commit into the one before it (press twice)".into()),
+            ("t", if self.show_tests { "hide the tests in the diff" } else { "show the tests in the diff" }.into()),
             ("z", if self.zoom { "leave zoom" } else { "zoom the focused pane" }.into()),
             (
                 "M",

@@ -14,6 +14,7 @@ use git2::{DiffFindOptions, DiffFormat, Oid, Repository};
 
 mod changes;
 mod rewrite;
+mod without_tests;
 pub use changes::Pending;
 #[cfg(test)]
 pub(crate) use rewrite::tests as rewrite_tests;
@@ -160,11 +161,15 @@ pub enum Toward {
 #[derive(Clone, Debug)]
 pub struct FileDiff {
     pub path: String,
+    /// Where the file was before, `path` unless it was renamed.
+    pub old_path: String,
     /// Single-letter status as in `git show --name-status`.
     pub status: char,
     /// Index of the first header line in `CommitDiff::lines`.
     pub start: usize,
     pub hunks: Vec<Hunk>,
+    /// Lines of the old and the new file in changes left out of the diff.
+    pub hidden: Vec<(Span, Span)>,
     pub added: usize,
     pub deleted: usize,
 }
@@ -201,15 +206,19 @@ impl CommitDiff {
         let side = |hunk: &Hunk| if old { hunk.old } else { hunk.new };
         let hunk = &file.hunks[h];
         let this = side(hunk);
+        // Nor into changes left out, which are not context.
+        let hidden = file.hidden.iter().map(|(o, n)| if old { *o } else { *n });
         // Line numbers to read, in the version given, and where they go.
         let (from, to, at) = match toward {
             Toward::Above => {
                 let floor = h.checked_sub(1).map_or(1, |p| side(&file.hunks[p]).end());
+                let floor = hidden.map(Span::end).filter(|end| *end <= this.start).fold(floor, u32::max);
                 (this.start.saturating_sub(count).max(floor), this.start, hunk.start + 1)
             }
             Toward::Below => {
                 let lines = content.lines().count() as u32;
                 let ceiling = file.hunks.get(h + 1).map_or(lines + 1, |n| side(n).start);
+                let ceiling = hidden.map(|s| s.start).filter(|s| *s >= this.end()).fold(ceiling, u32::min);
                 (this.end(), (this.end() + count).min(ceiling), hunk.end)
             }
         };
@@ -309,6 +318,50 @@ impl CommitDiff {
         let header = &mut self.lines[hunk.start].text;
         let tail = header.get(2..).and_then(|t| t.find("@@")).map_or(String::new(), |i| header[i + 4..].to_string());
         *header = format!("@@ -{old} +{new} @@{tail}");
+    }
+
+    /// Whether hunk `h` of file `f` ends, on that side, where changes were
+    /// left out of the diff.
+    pub fn beside_hidden(&self, f: usize, h: usize, toward: Toward) -> bool {
+        let file = &self.files[f];
+        let this = file.hunks[h].new;
+        file.hidden.iter().any(|(_, hidden)| match toward {
+            Toward::Above => hidden.end() == this.start,
+            Toward::Below => hidden.start == this.end(),
+        })
+    }
+
+    /// Where line `i` of `other`, a diff of the same commit, is in this one.
+    /// Only for lines of code, which their numbers identify.
+    pub fn same_line(&self, other: &CommitDiff, i: usize) -> Option<usize> {
+        let line = other.lines.get(i).filter(|l| l.old_no.or(l.new_no).is_some())?;
+        let path = &other.files[line.file].path;
+        let key = |l: &DiffLine| (l.kind, l.old_no, l.new_no);
+        self.lines.iter().position(|l| key(l) == key(line) && self.files[l.file].path == *path)
+    }
+
+    /// The line of this diff nearest to line `i` of `other`, a diff of the
+    /// same commit: the same one, else one of the same file, else the start
+    /// of the next file.
+    pub fn nearest_line(&self, other: &CommitDiff, i: usize) -> usize {
+        // The header of a hunk is where its first line is.
+        let i = i + usize::from(other.lines.get(i).is_some_and(|l| l.kind == LineKind::HunkHeader));
+        let Some(line) = other.lines.get(i) else { return 0 };
+        if let Some(same) = self.same_line(other, i) {
+            return same;
+        }
+        // Files are in the order of their paths.
+        let path = &other.files[line.file].path;
+        let Some(file) = self.files.iter().position(|f| f.path >= *path) else {
+            return self.lines.len().saturating_sub(1);
+        };
+        let start = self.files[file].start;
+        let no = |l: &DiffLine| l.new_no.or(l.old_no);
+        if self.files[file].path != *path || no(line).is_none() {
+            return start;
+        }
+        let end = self.files.get(file + 1).map_or(self.lines.len(), |f| f.start);
+        (start..end).find(|j| no(&self.lines[*j]) >= no(line)).unwrap_or(end - 1)
     }
 
     /// Patch text of lines `start..end`.
@@ -566,17 +619,16 @@ impl Repo {
             let text = String::from_utf8_lossy(line.content());
             let origin = line.origin();
             if origin == 'F' {
-                let path = delta
-                    .new_file()
-                    .path()
-                    .or_else(|| delta.old_file().path())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let name = |p: &Path| p.to_string_lossy().into_owned();
+                let (old, new) = (delta.old_file().path().map(name), delta.new_file().path().map(name));
+                let path = new.or_else(|| old.clone()).unwrap_or_default();
                 out.files.push(FileDiff {
+                    old_path: old.unwrap_or_else(|| path.clone()),
                     path,
                     status: status_letter(delta.status()),
                     start: out.lines.len(),
                     hunks: Vec::new(),
+                    hidden: Vec::new(),
                     added: 0,
                     deleted: 0,
                 });

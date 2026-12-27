@@ -76,6 +76,15 @@ Code in the diff and in answers is coloured by syntax with the terminal's own
 a background tint: pass `--light` on a light terminal, or `--no-highlight` to
 go back to plain green and red lines.
 
+To read the active code alone, `t` hides the tests in the diff, for every
+commit, until pressed again; `--no-tests` (or `tests = false` in the
+configuration file) starts that way. This leaves out the test files, known by
+their names (`tests/`, `test_*.py`, `*_test.go`, `*.spec.ts`…), and the tests
+inside other files: Rust items under `#[cfg(test)]` or `#[test]`, C code under
+`#ifdef UNITTESTS`. The title of the diff tells how many lines are hidden. The
+list of changed files stays complete, and so does what Claude is given when
+asked about the whole commit.
+
 On a wide terminal (about 240 columns or more), the Claude pane sits beside
 the diff instead of under it.
 
@@ -144,6 +153,7 @@ assistant = "opencode"     # the default one: "claude" or "opencode"
 # highlight = false
 # lsp = false
 # mouse = false
+# tests = false
 # refresh = false
 # bell = false
 
@@ -185,6 +195,7 @@ Press `?` at any time for the keys available in the current context.
 | `d` | look up a symbol of the diff line under the cursor, or of the code quoted in the answer on screen |
 | `c` | show / hide the Claude pane (it otherwise shows on the commits with a conversation) |
 | `y` | in the Claude pane, copy the last answer to the clipboard (as Markdown, through the terminal: OSC 52) |
+| `t` | hide / show the tests in the diff |
 | `M` | leave the mouse to the terminal to select text, or take it back |
 | `z` | zoom the focused pane |
 | `Esc` | drop the selection, else cancel the running request, else clear the highlight of the lines last asked about |

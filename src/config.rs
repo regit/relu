@@ -59,6 +59,8 @@ pub struct Config {
     pub highlight: Option<bool>,
     pub lsp: Option<bool>,
     pub mouse: Option<bool>,
+    /// Show the changes to tests in the diffs.
+    pub tests: Option<bool>,
     pub refresh: Option<bool>,
     pub bell: Option<bool>,
 }

@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `t` hides the changes to tests in the diff, and shows them again:
+  test files, and the tests inside Rust (`#[cfg(test)]`) and C
+  (`#ifdef UNITTESTS`) files. `--no-tests` (`tests = false` in the
+  configuration file) starts with them hidden.
+
 ## [0.23.0] - 2026-12-26
 
 ### Added
